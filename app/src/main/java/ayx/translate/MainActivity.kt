@@ -3,9 +3,13 @@ package ayx.translate
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -101,20 +105,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        AppGuard.verify(applicationContext)
         enableEdgeToEdge()
         AppPrefs.init(applicationContext)
         Lang.code.value = AppPrefs.uiLang.value
         BackendClient.ensureChannel(applicationContext)
-        BackendClient.scheduleBackgroundSync(applicationContext)
+        BackendClient.scheduleBackgroundSync(applicationContext, AppPrefs.syncIntervalMinutes.intValue)
 
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        if (intent?.getBooleanExtra("open_ad_unlock", false) == true) {
-            openAdFromIntent.value = true
-        }
+        handleIncomingIntent(intent)
 
         setContent {
             AyXlateTheme {
@@ -129,10 +132,41 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        AppGuard.verify(applicationContext)
+        val pendingSid = AppPrefs.pendingSessionId.value
+        if (pendingSid.isNotBlank()) {
+            lifecycleScope.launch {
+                val res = BackendClient.verifyUnlockSession(applicationContext, pendingSid)
+                if (res.verified) {
+                    Toast.makeText(applicationContext, res.message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
         if (intent.getBooleanExtra("open_ad_unlock", false)) {
             openAdFromIntent.value = true
+        }
+        val data: Uri? = intent.data
+        if (data != null && data.scheme == AppGuard.unlockScheme() && data.host == "unlock") {
+            val sid = data.getQueryParameter("sid").orEmpty().ifBlank { AppPrefs.pendingSessionId.value }
+            val code = data.getQueryParameter("code").orEmpty()
+            if (sid.isNotBlank()) {
+                lifecycleScope.launch {
+                    val res = BackendClient.verifyUnlockSession(applicationContext, sid, code)
+                    Toast.makeText(applicationContext, res.message, Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 }

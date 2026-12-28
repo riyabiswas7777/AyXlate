@@ -303,7 +303,7 @@ fun HomeScreen(
                                 when {
                                     !accOn -> "Enable Accessibility to show floating pill in selected apps"
                                     !unlocked -> "Watch a quick ad to unlock instant translation"
-                                    AppPrefs.adEnabled.value -> "${remMin} min left · ${TranslateEngine.labelFor(AppPrefs.myLang.value)} ⇄ ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)}"
+                                    AppPrefs.adEnabled.value -> "${AppPrefs.formatDuration(remMin)} left · ${TranslateEngine.labelFor(AppPrefs.myLang.value)} ⇄ ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)}"
                                     else -> "Unlimited · ${TranslateEngine.labelFor(AppPrefs.myLang.value)} ⇄ ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -381,7 +381,7 @@ fun HomeScreen(
                     AyXlateBentoCard(
                         icon = Icons.Filled.LockOpen,
                         title = "Ad Unlock",
-                        sub = if (unlocked) "${remMin}m left" else "Tap to unlock",
+                        sub = if (unlocked) "${AppPrefs.formatDuration(remMin)} left" else "3-step unlock",
                         badgeShape = BadgeShape.COOKIE_6,
                         tone = 2,
                         spin = spin,
@@ -783,7 +783,7 @@ fun SettingsScreen(
                 AyXlateBentoCard(
                     icon = Icons.Filled.LockOpen,
                     title = "Ad Unlock",
-                    sub = if (unlocked) "${AppPrefs.remainingUnlockMinutes()}m left (Browser)" else "Watch in browser",
+                    sub = if (unlocked) "${AppPrefs.formatDuration(AppPrefs.remainingUnlockMinutes())} left" else "3-step browser unlock",
                     badgeShape = BadgeShape.COOKIE_6,
                     tone = 0,
                     spin = spin,
@@ -831,7 +831,7 @@ fun SettingsScreen(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f)) {
                         Text("Ad schedule, releases & alerts", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Text(syncMsg.ifBlank { "Auto-syncs every 6 hours" }, style = MaterialTheme.typography.labelSmall, color = if (syncMsg.isNotBlank()) ACCENT_GREEN else scheme.onSurfaceVariant)
+                        Text(syncMsg.ifBlank { "Auto-syncs every ${AppPrefs.formatDuration(AppPrefs.syncIntervalMinutes.intValue)}" }, style = MaterialTheme.typography.labelSmall, color = if (syncMsg.isNotBlank()) ACCENT_GREEN else scheme.onSurfaceVariant)
                     }
                     OutlinedButton(onClick = {
                         scope.launch {
@@ -954,24 +954,14 @@ fun QuickTranslateDialog(onDismiss: () -> Unit) {
 @Composable
 fun AdUnlockDialog(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
-    val totalSec = AppPrefs.adWatchSeconds.intValue.coerceIn(5, 300)
-    val durLabel = when {
-        totalSec == 60 -> "1 min"
-        totalSec % 60 == 0 -> "${totalSec / 60} min"
-        else -> "${totalSec}s"
-    }
-    var startedAtMs by remember { mutableStateOf(0L) }
-    var elapsedSec by remember { mutableIntStateOf(0) }
-    val left = (totalSec - elapsedSec).coerceAtLeast(0)
-
-    LaunchedEffect(startedAtMs) {
-        if (startedAtMs == 0L) return@LaunchedEffect
-        while (true) {
-            elapsedSec = ((System.currentTimeMillis() - startedAtMs) / 1000L).toInt()
-            if (elapsedSec >= totalSec) break
-            delay(400L)
-        }
-    }
+    val scope = rememberCoroutineScope()
+    val steps = AppPrefs.stepDurations.toList().ifEmpty { listOf(30, 20, 30) }
+    val stepsLabel = steps.joinToString(" → ") { "${it}s" }
+    val totalSec = steps.sum()
+    val rewardLabel = AppPrefs.formatDuration(AppPrefs.unlockMinutes.intValue)
+    val pendingSid = AppPrefs.pendingSessionId.value
+    var busy by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("") }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -980,45 +970,72 @@ fun AdUnlockDialog(onDismiss: () -> Unit) {
             modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp).padding(horizontal = 18.dp),
         ) {
             Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                AyXlateHeroMorphEmblem(badgeSizeDp = 72, color = ACCENT_GREEN.copy(alpha = 0.22f), fast = startedAtMs > 0L && left > 0) {
+                AyXlateHeroMorphEmblem(badgeSizeDp = 72, color = ACCENT_GREEN.copy(alpha = 0.22f), fast = busy) {
                     Icon(Icons.Filled.LockOpen, null, tint = ACCENT_GREEN, modifier = Modifier.size(30.dp))
                 }
                 Text(Lang.t("Ad Unlock"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${steps.size}-Step Browser Verification ($totalSec s)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Text("Steps: $stepsLabel  ·  Reward: +$rewardLabel", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
                 Text(
-                    if (startedAtMs == 0L) "Open the sponsor page in your browser for $durLabel to unlock ${AppPrefs.unlockMinutes.intValue} min of instant screen translation."
-                    else if (left > 0) "Stay on the sponsor page in your browser — return in ${left}s to unlock."
-                    else "Ready! Tap below to activate ${AppPrefs.unlockMinutes.intValue} min unlock.",
+                    statusText.ifBlank {
+                        if (pendingSid.isNotBlank()) "Complete all ${steps.size} steps in your browser. Timer adds automatically when verified (with notification)."
+                        else "Opens securely in your browser. Once all ${steps.size} steps finish, backend verifies & unlocks +$rewardLabel automatically."
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (statusText.startsWith("Unlocked")) ACCENT_GREEN else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Button(
-                    enabled = startedAtMs == 0L || left == 0,
+                    enabled = !busy,
                     shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = if (left == 0 && startedAtMs > 0L) ACCENT_GREEN else MaterialTheme.colorScheme.primary, contentColor = Color(0xFF0A0D10)),
+                    colors = ButtonDefaults.buttonColors(containerColor = ACCENT_GREEN, contentColor = Color(0xFF0A0D10)),
                     modifier = Modifier.fillMaxWidth().height(50.dp),
                     onClick = {
-                        if (startedAtMs == 0L) {
-                            startedAtMs = System.currentTimeMillis()
-                            runCatching {
-                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppPrefs.adUrl.value)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            }.onFailure {
-                                Toast.makeText(ctx, "Could not open browser", Toast.LENGTH_SHORT).show()
+                        scope.launch {
+                            busy = true
+                            if (pendingSid.isBlank()) {
+                                val start = BackendClient.startUnlockSession(ctx)
+                                if (start.ok) {
+                                    statusText = "Browser opened — finish all ${start.stepDurations.size} steps and return here."
+                                    runCatching {
+                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(start.launchUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    }.onFailure {
+                                        statusText = "Could not open browser"
+                                    }
+                                } else {
+                                    statusText = start.error
+                                }
+                            } else {
+                                val res = BackendClient.verifyUnlockSession(ctx, pendingSid)
+                                statusText = res.message
+                                if (res.verified) {
+                                    Toast.makeText(ctx, res.message, Toast.LENGTH_LONG).show()
+                                    busy = false
+                                    onDismiss()
+                                    return@launch
+                                }
                             }
-                        } else {
-                            AppPrefs.grantAdUnlock()
-                            Toast.makeText(ctx, "Unlocked ${AppPrefs.unlockMinutes.intValue} minutes!", Toast.LENGTH_SHORT).show()
-                            onDismiss()
+                            busy = false
                         }
                     },
                 ) {
-                    Text(
-                        when {
-                            startedAtMs == 0L -> "Open browser ($durLabel)"
-                            left > 0 -> "Waiting… ${left}s left"
-                            else -> "Claim ${AppPrefs.unlockMinutes.intValue} min Unlock"
-                        },
+                    if (busy) AyXlateLoadingIndicator(size = 20.dp, color = Color(0xFF0A0D10))
+                    else Text(
+                        if (pendingSid.isBlank()) "Start ${steps.size}-Step Unlock" else "Verify & Unlock (+$rewardLabel)",
                         fontWeight = FontWeight.Bold,
                     )
+                }
+                if (pendingSid.isNotBlank()) {
+                    TextButton(onClick = { AppPrefs.setPendingSession(""); statusText = "" }) {
+                        Text("Restart session")
+                    }
                 }
                 TextButton(onClick = onDismiss) { Text("Close") }
             }

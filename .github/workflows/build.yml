@@ -43,6 +43,10 @@ jobs:
           set -e
           echo "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/ayx.keystore"
           test -s "$GITHUB_WORKSPACE/ayx.keystore"
+          CERT_SHA=$(keytool -list -v -keystore "$GITHUB_WORKSPACE/ayx.keystore" -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD" \
+            | grep -i "SHA256:" | head -n1 | sed 's/.*SHA256:[[:space:]]*//; s/://g' | tr '[:upper:]' '[:lower:]')
+          test "${#CERT_SHA}" -eq 64
+          echo "SIGNER_SHA256=$CERT_SHA" >> "$GITHUB_ENV"
           echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/ayx.keystore" >> "$GITHUB_ENV"
 
       - name: Build signed release APK
@@ -67,7 +71,7 @@ jobs:
         run: |
           set -e
           gh release create release \
-            --title "AyXlate Signed Release" \
-            --notes "AyXlate signed release build by iMAYX" \
+            --title "Screen Translate Signed Release" \
+            --notes "Screen Translate signed release build by iMAYX" \
             2>/dev/null || true
           gh release upload release app/build/outputs/apk/release/app-release.apk --clobber

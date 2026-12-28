@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <!-- System CAs only: blocks user-installed proxy/MITM certificates (Burp, Charles, HTTP Canary) -->
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

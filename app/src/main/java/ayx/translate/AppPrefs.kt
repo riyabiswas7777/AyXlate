@@ -34,15 +34,19 @@ object AppPrefs {
     val loadingShapesOn = mutableStateOf(true)
     val uiLang = mutableStateOf("en")
 
-    // Backend-driven ad-watch unlock state (default 60s / 1 min)
+    // Backend-driven 3-step ad-watch unlock state (ALL URLs masked in AppGuard)
     val adEnabled = mutableStateOf(true)
-    val adUrl = mutableStateOf("https://imayx.in/ayxlate/unlock")
-    val adWatchSeconds = mutableIntStateOf(60)
+    val adUrl = mutableStateOf("")
+    val stepDurations = mutableStateListOf(30, 20, 30)
+    val adWatchSeconds = mutableIntStateOf(80)
     val unlockMinutes = mutableIntStateOf(60)
+    val syncIntervalMinutes = mutableIntStateOf(60)
     val unlockedUntilMs = mutableLongStateOf(0L)
     val nextAdAfterMs = mutableLongStateOf(0L)
     val totalAdsWatched = mutableIntStateOf(0)
     val backendForceLock = mutableStateOf(false)
+    val pendingSessionId = mutableStateOf("")
+    val pendingSessionAtMs = mutableLongStateOf(0L)
 
     // Backend-driven release / announcement state
     val lastSeenVersionCode = mutableIntStateOf(1)
@@ -80,21 +84,24 @@ object AppPrefs {
         uiLang.value = p.getString("uiLang", detectDefaultUiLang()) ?: "en"
 
         adEnabled.value = p.getBoolean("adEnabled", true)
-        adUrl.value = p.getString("adUrl", "https://imayx.in/ayxlate/unlock") ?: "https://imayx.in/ayxlate/unlock"
-        val storedWatch = p.getInt("adWatchSeconds", 60).coerceIn(5, 300)
-        // One-time bump from old 15s default to 60s (1 min)
-        if (p.getInt("adWatchSecMigratedV2", 0) == 0) {
-            val bumped = if (storedWatch <= 15) 60 else storedWatch
-            adWatchSeconds.intValue = bumped
-            p.edit().putInt("adWatchSeconds", bumped).putInt("adWatchSecMigratedV2", 1).apply()
-        } else {
-            adWatchSeconds.intValue = storedWatch
-        }
-        unlockMinutes.intValue = p.getInt("unlockMinutes", 60).coerceIn(5, 1440)
+        val defaultWeb = AppGuard.unlockWebUrl()
+        val savedUrl = p.getString("adUrl", "") ?: ""
+        adUrl.value = if (savedUrl.startsWith("https://")) savedUrl else defaultWeb
+
+        val stepsCsv = p.getString("stepDurations", "30,20,30") ?: "30,20,30"
+        val parsedSteps = stepsCsv.split(",").mapNotNull { it.trim().toIntOrNull()?.coerceIn(5, 180) }
+        stepDurations.clear()
+        stepDurations.addAll(if (parsedSteps.isNotEmpty()) parsedSteps else listOf(30, 20, 30))
+        adWatchSeconds.intValue = stepDurations.sum()
+
+        unlockMinutes.intValue = p.getInt("unlockMinutes", 60).coerceIn(5, 14400)
+        syncIntervalMinutes.intValue = p.getInt("syncIntervalMinutes", 60).coerceIn(15, 1440)
         unlockedUntilMs.longValue = p.getLong("unlockedUntilMs", 0L)
         nextAdAfterMs.longValue = p.getLong("nextAdAfterMs", 0L)
         totalAdsWatched.intValue = p.getInt("totalAdsWatched", 0)
         backendForceLock.value = p.getBoolean("backendForceLock", false)
+        pendingSessionId.value = p.getString("pendingSessionId", "") ?: ""
+        pendingSessionAtMs.longValue = p.getLong("pendingSessionAtMs", 0L)
 
         lastSeenVersionCode.intValue = p.getInt("lastSeenVersionCode", BuildConfig.VERSION_CODE)
         seenNotifIds.clear()
@@ -188,38 +195,72 @@ object AppPrefs {
         return ((diff + 59_999L) / 60_000L).toInt()
     }
 
-    fun grantAdUnlock(extraMinutes: Int = unlockMinutes.intValue) {
+    fun setPendingSession(sid: String) {
+        val now = if (sid.isNotBlank()) System.currentTimeMillis() else 0L
+        pendingSessionId.value = sid
+        pendingSessionAtMs.longValue = now
+        prefs?.edit()
+            ?.putString("pendingSessionId", sid)
+            ?.putLong("pendingSessionAtMs", now)
+            ?.apply()
+    }
+
+    fun grantVerifiedUnlock(extraMinutes: Int = unlockMinutes.intValue, serverExpiresAtMs: Long = 0L) {
         val now = System.currentTimeMillis()
-        val until = maxOf(unlockedUntilMs.longValue, now) + extraMinutes.coerceIn(5, 1440) * 60_000L
+        val mins = extraMinutes.coerceIn(5, 14400)
+        val computed = maxOf(unlockedUntilMs.longValue, now) + mins * 60_000L
+        val until = if (serverExpiresAtMs > now) maxOf(serverExpiresAtMs, computed.coerceAtMost(serverExpiresAtMs + 60_000L)) else computed
         unlockedUntilMs.longValue = until
         backendForceLock.value = false
         totalAdsWatched.intValue += 1
+        pendingSessionId.value = ""
+        pendingSessionAtMs.longValue = 0L
         prefs?.edit()
             ?.putLong("unlockedUntilMs", until)
             ?.putBoolean("backendForceLock", false)
             ?.putInt("totalAdsWatched", totalAdsWatched.intValue)
+            ?.putString("pendingSessionId", "")
+            ?.putLong("pendingSessionAtMs", 0L)
             ?.apply()
+    }
+
+    fun formatDuration(minutes: Int): String {
+        val m = minutes.coerceAtLeast(1)
+        val h = m / 60
+        val rem = m % 60
+        return when {
+            h > 0 && rem > 0 -> "${h}h ${rem}m"
+            h > 0 -> "${h}h"
+            else -> "${rem}m"
+        }
     }
 
     fun applyRemoteAdConfig(
         enabled: Boolean,
         url: String,
-        watchSec: Int,
+        steps: List<Int>,
         unlockMin: Int,
+        syncMin: Int,
         nextAdAtMs: Long,
         forceLock: Boolean,
     ) {
         adEnabled.value = enabled
-        if (url.startsWith("https://") || url.startsWith("http://")) adUrl.value = url
-        adWatchSeconds.intValue = watchSec.coerceIn(5, 300)
-        unlockMinutes.intValue = unlockMin.coerceIn(5, 1440)
+        if (url.startsWith("https://")) adUrl.value = url
+        val cleanSteps = steps.map { it.coerceIn(5, 180) }.takeIf { it.isNotEmpty() } ?: stepDurations.toList()
+        stepDurations.clear()
+        stepDurations.addAll(cleanSteps)
+        adWatchSeconds.intValue = cleanSteps.sum()
+        unlockMinutes.intValue = unlockMin.coerceIn(5, 14400)
+        syncIntervalMinutes.intValue = syncMin.coerceIn(15, 1440)
         nextAdAfterMs.longValue = nextAdAtMs
         backendForceLock.value = forceLock
         prefs?.edit()
             ?.putBoolean("adEnabled", enabled)
             ?.putString("adUrl", adUrl.value)
+            ?.putString("stepDurations", cleanSteps.joinToString(","))
             ?.putInt("adWatchSeconds", adWatchSeconds.intValue)
             ?.putInt("unlockMinutes", unlockMinutes.intValue)
+            ?.putInt("syncIntervalMinutes", syncIntervalMinutes.intValue)
             ?.putLong("nextAdAfterMs", nextAdAtMs)
             ?.putBoolean("backendForceLock", forceLock)
             ?.apply()

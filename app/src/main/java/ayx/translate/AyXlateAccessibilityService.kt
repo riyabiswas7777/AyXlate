@@ -21,9 +21,11 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -91,8 +93,10 @@ class AyXlateAccessibilityService : AccessibilityService() {
     private var scanJob: Job? = null
     private var pendingScanRunnable: Runnable? = null
     private var hidePillRunnable: Runnable? = null
+    private var verifyFgRunnable: Runnable? = null
     private var lastPillX = 0
     private var lastPillY = 0
+    private var touchSlopPx = 0
     private var lastTranslatedReply = ""
     private var lastChipSignature = ""
     private var notifiedDownloadingModel = false
@@ -113,19 +117,74 @@ class AyXlateAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        AppGuard.verify(applicationContext)
         AppPrefs.init(applicationContext)
         Lang.code.value = AppPrefs.uiLang.value
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        touchSlopPx = maxOf(ViewConfiguration.get(this).scaledTouchSlop, dp(14))
         isServiceActive.value = true
         instance = this
         lastPillX = dp(10)
         lastPillY = dp(240)
-        // If user is already inside an enabled app when service connects, show pill immediately.
-        val currentPkg = runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
-        if (currentPkg.isNotEmpty() && currentPkg != packageName && AppPrefs.isAppEnabled(currentPkg) && AppPrefs.floatingPillEnabled.value) {
-            activePkg = currentPkg
-            ensurePillShown()
+        verifyForegroundPillNow()
+    }
+
+    /**
+     * Reads the TRUE active foreground application window via AccessibilityWindowInfo
+     * (prevents stale rootInActiveWindow from keeping the pill on Home Launcher or unselected apps!).
+     */
+    private fun currentForegroundAppPkg(): String {
+        runCatching {
+            val list = windows
+            if (!list.isNullOrEmpty()) {
+                val appWin = list.firstOrNull {
+                    it.type == AccessibilityWindowInfo.TYPE_APPLICATION && (it.isActive || it.isFocused)
+                } ?: list.firstOrNull {
+                    it.type == AccessibilityWindowInfo.TYPE_APPLICATION
+                }
+                val p = appWin?.root?.packageName?.toString().orEmpty()
+                if (p.isNotBlank()) return p
+            }
         }
+        return runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
+    }
+
+    private fun cancelVerifyFg() {
+        verifyFgRunnable?.let { mainHandler.removeCallbacks(it) }
+        verifyFgRunnable = null
+    }
+
+    private fun scheduleVerifyForeground(delayMs: Long = 160L) {
+        cancelVerifyFg()
+        val r = Runnable { verifyForegroundPillNow() }
+        verifyFgRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun verifyForegroundPillNow() {
+        val fgPkg = currentForegroundAppPkg()
+        val allowed = fgPkg.isNotBlank() &&
+            fgPkg != packageName &&
+            AppPrefs.floatingPillEnabled.value &&
+            AppPrefs.isAppEnabled(fgPkg)
+        if (allowed) {
+            cancelRemovePill()
+            activePkg = fgPkg
+            ensurePillShown()
+        } else if (fgPkg.isNotBlank() && !isIgnoredPackage(fgPkg)) {
+            forceHideEverything()
+        }
+    }
+
+    private fun forceHideEverything() {
+        cancelRemovePill()
+        hideReplySheet()
+        clearLiveChips(immediate = true)
+        liveOn = false
+        lastChipSignature = ""
+        scanJob?.cancel()
+        pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
+        removePill()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -153,41 +212,40 @@ class AyXlateAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
-        if (isIgnoredPackage(pkg)) return
+        if (pkg.isBlank()) return
 
-        if (pkg == packageName) {
+        if (isIgnoredPackage(pkg)) {
+            // When recents gesture / system overlay closes, re-verify true foreground app so pill hides on launcher!
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                hideReplySheet()
-                clearLiveChips(immediate = true)
-                liveOn = false
-                updatePillAppearance()
-                scheduleRemovePill(120L)
+                scheduleVerifyForeground(180L)
             }
             return
         }
 
-        if (!AppPrefs.floatingPillEnabled.value) {
-            hideReplySheet()
-            clearLiveChips(immediate = true)
-            liveOn = false
-            updatePillAppearance()
-            scheduleRemovePill(100L)
+        if (pkg == packageName || !AppPrefs.floatingPillEnabled.value) {
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || !AppPrefs.floatingPillEnabled.value) {
+                forceHideEverything()
+            }
             return
         }
 
         if (!AppPrefs.isAppEnabled(pkg)) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                // Guard against transient overlays/popups hiding the pill while an enabled app is still active!
-                val realRootPkg = runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
-                if (realRootPkg.isNotEmpty() && (AppPrefs.isAppEnabled(realRootPkg) || isIgnoredPackage(realRootPkg))) {
-                    return
+                val fg = currentForegroundAppPkg()
+                val isLauncher = pkg.contains("launcher", true) || pkg.contains("trebuchet", true) || pkg.contains("nexuslauncher", true)
+                if (event.isFullScreen || isLauncher || fg == pkg || !AppPrefs.isAppEnabled(fg)) {
+                    forceHideEverything()
+                } else {
+                    scheduleVerifyForeground(160L)
                 }
-                hideReplySheet()
-                clearLiveChips(immediate = true)
-                liveOn = false
-                updatePillAppearance()
-                scheduleRemovePill(450L)
             }
+            return
+        }
+
+        // Strict guard: confirm the active top app really is enabled before showing pill
+        val realFg = currentForegroundAppPkg()
+        if (realFg.isNotBlank() && !isIgnoredPackage(realFg) && (realFg == packageName || !AppPrefs.isAppEnabled(realFg))) {
+            forceHideEverything()
             return
         }
 
@@ -199,19 +257,23 @@ class AyXlateAccessibilityService : AccessibilityService() {
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                // Smoothly fade chips out immediately during scroll, then re-scan once scroll stops.
+                // Smoothly fade chips out immediately during scroll, then re-scan quickly once scroll settles.
                 lastChipSignature = ""
                 fadeOutChips()
-                scheduleScan(220L)
+                scheduleScan(150L)
+            }
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                // Re-scan immediately after tapping tabs ("Reels", "Photos") or "See more".
+                lastChipSignature = ""
+                scheduleScan(160L)
             }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 lastChipSignature = ""
                 fadeOutChips()
-                scheduleScan(260L)
+                scheduleScan(180L)
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                // Only refresh calmly on content updates (never blink pill!).
-                scheduleScan(480L)
+                scheduleScan(360L)
             }
         }
     }
@@ -351,7 +413,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (downX - ev.rawX).toInt()
                     val dy = (ev.rawY - downY).toInt()
-                    if (abs(dx) > dp(7) || abs(dy) > dp(7)) {
+                    val slop = if (touchSlopPx > 0) touchSlopPx else dp(14)
+                    if (abs(dx) > slop || abs(dy) > slop) {
                         moved = true
                         mainHandler.removeCallbacks(longPressRunnable)
                     }
@@ -626,39 +689,48 @@ class AyXlateAccessibilityService : AccessibilityService() {
 
         scanJob?.cancel()
         scanJob = scope.launch {
-            val results = withContext(Dispatchers.Default) {
-                blocks.map { blk ->
-                    async {
-                        val detected = if (auto) {
-                            TranslateEngine.detectLanguage(blk.original) ?: TranslateEngine.inferScriptLang(blk.original)
-                        } else null
-                        // Smart bidirectional auto-detect:
-                        // If detected != myLang -> translate to myLang.
-                        // If detected == myLang (e.g. English Facebook with EN <-> HI) -> translate to partnerLang!
-                        val target = when {
-                            detected != null && detected != my -> my
-                            detected != null && detected == my && partner != my -> partner
-                            else -> my
-                        }
-                        val src = detected ?: partner
-                        if (src == target) return@async null
-                        val out = TranslateEngine.translate(blk.original, src, target)?.trim().orEmpty()
-                        // Skip unchanged words / proper names (e.g. "Raju" -> "Raju")!
-                        if (out.isEmpty() || out.equals(blk.original, ignoreCase = true)) null
-                        else blk.copy(translated = out)
-                    }
-                }.awaitAll().filterNotNull()
-            }
+            // Order top-to-bottom so visible upper text renders first in ~120ms (progressive wave rendering!).
+            val ordered = blocks.sortedWith(compareBy({ it.rect.top }, { it.rect.left }))
+            val accumulated = ArrayList<TextBlock>(ordered.size)
+            val chunks = ordered.chunked(10)
+            var firstWave = true
 
-            if (!liveOn) return@launch
-            val sig = results.joinToString("\n") { "${it.rect.left},${it.rect.top}:${it.translated}" }
-            if (sig == lastChipSignature && (liveCanvas?.childCount ?: 0) > 0) return@launch
-            lastChipSignature = sig
-            renderLiveChips(results)
+            for (chunk in chunks) {
+                if (!liveOn) return@launch
+                val wave = withContext(Dispatchers.Default) {
+                    chunk.map { blk ->
+                        async {
+                            val detected = if (auto) {
+                                TranslateEngine.detectLanguage(blk.original) ?: TranslateEngine.inferScriptLang(blk.original)
+                            } else null
+                            val target = when {
+                                detected != null && detected != my -> my
+                                detected != null && detected == my && partner != my -> partner
+                                else -> my
+                            }
+                            val src = detected ?: partner
+                            if (src == target) return@async null
+                            val out = TranslateEngine.translate(blk.original, src, target)?.trim().orEmpty()
+                            if (out.isEmpty() || out.equals(blk.original, ignoreCase = true)) null
+                            else blk.copy(translated = out)
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+                if (!liveOn) return@launch
+                if (wave.isNotEmpty()) {
+                    accumulated.addAll(wave)
+                    val sig = accumulated.joinToString("\n") { "${it.rect.left},${it.rect.top}:${it.translated}" }
+                    if (sig != lastChipSignature || (liveCanvas?.childCount ?: 0) == 0) {
+                        lastChipSignature = sig
+                        renderLiveChips(accumulated.toList(), animateFade = firstWave)
+                        firstWave = false
+                    }
+                }
+            }
         }
     }
 
-    private fun renderLiveChips(items: List<TextBlock>) {
+    private fun renderLiveChips(items: List<TextBlock>, animateFade: Boolean = true) {
         ensureLiveCanvas()
         val canvas = liveCanvas ?: return
         val loc = IntArray(2)
@@ -669,7 +741,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
 
         canvas.animate().cancel()
         canvas.removeAllViews()
-        canvas.alpha = 0f
+        if (animateFade) canvas.alpha = 0f else canvas.alpha = 1f
 
         for (item in items) {
             val r = item.rect
@@ -711,8 +783,10 @@ class AyXlateAccessibilityService : AccessibilityService() {
             }
             canvas.addView(chip, lp)
         }
-        // Smooth fade-in after scroll settles!
-        canvas.animate().alpha(1f).setDuration(180L).start()
+        // Smooth fade-in only on initial wave (progressive subsequent waves slot in instantaneously with zero blink!).
+        if (animateFade) {
+            canvas.animate().alpha(1f).setDuration(150L).start()
+        }
     }
 
     // ── Compact Reply Translator sheet (opened via long-press on floating pill) ──
@@ -823,6 +897,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
     }
 
     private fun removeAllOverlays() {
+        cancelVerifyFg()
+        cancelRemovePill()
         hideReplySheet()
         removeLiveCanvas()
         removePill()

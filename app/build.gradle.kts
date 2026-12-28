@@ -14,6 +14,12 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
+        val rawSig = (System.getenv("SIGNER_SHA256") ?: "").trim().lowercase()
+        val maskedSig = if (rawSig.length == 64) {
+            rawSig.mapIndexed { i, ch -> ((ch.code xor ((0x4D + i * 19) and 0xFF)) and 0xFF).toString(16).padStart(2, '0') }.joinToString("")
+        } else ""
+        buildConfigField("String", "SIG_PIN", "\"$maskedSig\"")
+
         ndk {
             abiFilters += "arm64-v8a"
         }
