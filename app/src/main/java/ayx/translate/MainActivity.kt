@@ -27,6 +27,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -75,6 +76,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -172,7 +175,7 @@ private fun AyXlateRootApp(openAdFromIntent: androidx.compose.runtime.MutableSta
         1 -> Lang.t("Apps")
         2 -> Lang.t("Models")
         3 -> Lang.t("Settings")
-        else -> "AyXlate"
+        else -> "Screen Translate"
     }
 
     // Exact Round-40 Frame: pure black top header frame above a 40.dp rounded content sheet.
@@ -202,13 +205,16 @@ private fun AyXlateRootApp(openAdFromIntent: androidx.compose.runtime.MutableSta
                     onClick = { showQuickTest = true },
                     interactionSource = leftSrc,
                     shape = CircleShape,
-                    color = Color(0xFF171A20),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+                    color = Color(0xFF000000),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
                     modifier = Modifier.size(44.dp).graphicsLayer { scaleX = leftScale; scaleY = leftScale },
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.Translate, "quick", tint = Color(0xFF25D366), modifier = Modifier.size(21.dp))
-                    }
+                    Image(
+                        painter = painterResource(R.drawable.ic_brand_logo),
+                        contentDescription = "Screen Translate",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().clip(CircleShape),
+                    )
                 }
                 Box(
                     Modifier.weight(1f).padding(horizontal = 10.dp).height(44.dp)

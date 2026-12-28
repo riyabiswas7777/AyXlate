@@ -34,10 +34,10 @@ object AppPrefs {
     val loadingShapesOn = mutableStateOf(true)
     val uiLang = mutableStateOf("en")
 
-    // Backend-driven ad-watch unlock state
+    // Backend-driven ad-watch unlock state (default 60s / 1 min)
     val adEnabled = mutableStateOf(true)
     val adUrl = mutableStateOf("https://imayx.in/ayxlate/unlock")
-    val adWatchSeconds = mutableIntStateOf(15)
+    val adWatchSeconds = mutableIntStateOf(60)
     val unlockMinutes = mutableIntStateOf(60)
     val unlockedUntilMs = mutableLongStateOf(0L)
     val nextAdAfterMs = mutableLongStateOf(0L)
@@ -81,7 +81,15 @@ object AppPrefs {
 
         adEnabled.value = p.getBoolean("adEnabled", true)
         adUrl.value = p.getString("adUrl", "https://imayx.in/ayxlate/unlock") ?: "https://imayx.in/ayxlate/unlock"
-        adWatchSeconds.intValue = p.getInt("adWatchSeconds", 15).coerceIn(5, 120)
+        val storedWatch = p.getInt("adWatchSeconds", 60).coerceIn(5, 300)
+        // One-time bump from old 15s default to 60s (1 min)
+        if (p.getInt("adWatchSecMigratedV2", 0) == 0) {
+            val bumped = if (storedWatch <= 15) 60 else storedWatch
+            adWatchSeconds.intValue = bumped
+            p.edit().putInt("adWatchSeconds", bumped).putInt("adWatchSecMigratedV2", 1).apply()
+        } else {
+            adWatchSeconds.intValue = storedWatch
+        }
         unlockMinutes.intValue = p.getInt("unlockMinutes", 60).coerceIn(5, 1440)
         unlockedUntilMs.longValue = p.getLong("unlockedUntilMs", 0L)
         nextAdAfterMs.longValue = p.getLong("nextAdAfterMs", 0L)
@@ -203,7 +211,7 @@ object AppPrefs {
     ) {
         adEnabled.value = enabled
         if (url.startsWith("https://") || url.startsWith("http://")) adUrl.value = url
-        adWatchSeconds.intValue = watchSec.coerceIn(5, 120)
+        adWatchSeconds.intValue = watchSec.coerceIn(5, 300)
         unlockMinutes.intValue = unlockMin.coerceIn(5, 1440)
         nextAdAfterMs.longValue = nextAdAtMs
         backendForceLock.value = forceLock

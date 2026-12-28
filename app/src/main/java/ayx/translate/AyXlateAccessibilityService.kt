@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -26,6 +27,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -79,7 +81,9 @@ class AyXlateAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var wm: WindowManager? = null
     private var pillView: FrameLayout? = null
+    private var pillIcon: ImageView? = null
     private var pillGlyph: TextView? = null
+    private var pillLp: WindowManager.LayoutParams? = null
     private var liveCanvas: FrameLayout? = null
     private var replySheet: View? = null
     private var activePkg: String = ""
@@ -97,7 +101,15 @@ class AyXlateAccessibilityService : AccessibilityService() {
         "android",
         "com.google.android.gms",
         "com.google.android.permissioncontroller",
+        "com.google.android.providers.media",
+        "com.google.android.apps.wellbeing",
     )
+
+    private fun isIgnoredPackage(pkg: String): Boolean {
+        if (pkg.isBlank() || pkg in ignoredSystemPkgs) return true
+        val l = pkg.lowercase()
+        return l.contains("inputmethod") || l.contains("keyboard") || l.contains("gboard") || l.contains("honeyboard")
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -108,6 +120,24 @@ class AyXlateAccessibilityService : AccessibilityService() {
         instance = this
         lastPillX = dp(10)
         lastPillY = dp(240)
+        // If user is already inside an enabled app when service connects, show pill immediately.
+        val currentPkg = runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
+        if (currentPkg.isNotEmpty() && currentPkg != packageName && AppPrefs.isAppEnabled(currentPkg) && AppPrefs.floatingPillEnabled.value) {
+            activePkg = currentPkg
+            ensurePillShown()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val v = pillView ?: return
+        val lp = pillLp ?: return
+        val sz = lp.width.coerceAtLeast(dp(50))
+        lp.x = lastPillX.coerceIn(dp(6), (resources.displayMetrics.widthPixels - sz - dp(6)).coerceAtLeast(dp(6)))
+        lp.y = lastPillY.coerceIn(dp(72), (resources.displayMetrics.heightPixels - sz - dp(72)).coerceAtLeast(dp(72)))
+        lastPillX = lp.x
+        lastPillY = lp.y
+        runCatching { wm?.updateViewLayout(v, lp) }
     }
 
     override fun onDestroy() {
@@ -123,7 +153,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
-        if (pkg.isBlank() || pkg in ignoredSystemPkgs || pkg.contains("inputmethod")) return
+        if (isIgnoredPackage(pkg)) return
 
         if (pkg == packageName) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
@@ -136,14 +166,27 @@ class AyXlateAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (!AppPrefs.isAppEnabled(pkg) || !AppPrefs.floatingPillEnabled.value) {
-            // Only hide pill/live chips on real app switch events to prevent background blinking.
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || !AppPrefs.floatingPillEnabled.value) {
+        if (!AppPrefs.floatingPillEnabled.value) {
+            hideReplySheet()
+            clearLiveChips(immediate = true)
+            liveOn = false
+            updatePillAppearance()
+            scheduleRemovePill(100L)
+            return
+        }
+
+        if (!AppPrefs.isAppEnabled(pkg)) {
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                // Guard against transient overlays/popups hiding the pill while an enabled app is still active!
+                val realRootPkg = runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
+                if (realRootPkg.isNotEmpty() && (AppPrefs.isAppEnabled(realRootPkg) || isIgnoredPackage(realRootPkg))) {
+                    return
+                }
                 hideReplySheet()
                 clearLiveChips(immediate = true)
                 liveOn = false
                 updatePillAppearance()
-                scheduleRemovePill(350L)
+                scheduleRemovePill(450L)
             }
             return
         }
@@ -210,34 +253,64 @@ class AyXlateAccessibilityService : AccessibilityService() {
     private fun updatePillAppearance() {
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.parseColor(if (liveOn) "#F025D366" else "#EB15181F"))
-            setStroke(dp(1), Color.parseColor(if (liveOn) "#CCFFFFFF" else "#55FFFFFF"))
+            setColor(if (liveOn) Color.parseColor("#F525D366") else Color.parseColor("#FF000000"))
+            setStroke(dp(1), if (liveOn) Color.parseColor("#E6FFFFFF") else Color.parseColor("#55FFFFFF"))
         }
         pillView?.background = bg
-        pillGlyph?.setTextColor(Color.parseColor(if (liveOn) "#08100B" else "#25D366"))
-        pillGlyph?.text = if (liveOn) "ON" else "A⇄"
+        if (liveOn) {
+            pillIcon?.visibility = View.GONE
+            pillGlyph?.visibility = View.VISIBLE
+            pillGlyph?.setTextColor(Color.parseColor("#08100B"))
+            pillGlyph?.text = "ON"
+        } else {
+            pillIcon?.visibility = View.VISIBLE
+            pillGlyph?.visibility = View.GONE
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun ensurePillShown() {
-        if (pillView != null) return
+        val existing = pillView
+        if (existing != null) {
+            if (existing.isAttachedToWindow) {
+                existing.visibility = View.VISIBLE
+                if (existing.alpha < 0.9f) existing.animate().alpha(0.96f).setDuration(140L).start()
+                return
+            } else {
+                pillView = null
+                pillIcon = null
+                pillGlyph = null
+                pillLp = null
+            }
+        }
         val w = wm ?: return
-        val sz = dp(52)
+        val sz = dp(50)
         val container = FrameLayout(this).apply {
             elevation = dp(10).toFloat()
             alpha = 0f
+            clipToOutline = true
+        }
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.ic_brand_logo)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setPadding(dp(2), dp(2), dp(2), dp(2))
         }
         val glyph = TextView(this).apply {
-            text = "A⇄"
-            textSize = 13.5f
+            text = "ON"
+            textSize = 13f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
+            visibility = View.GONE
         }
+        container.addView(logo, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         container.addView(glyph, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         pillView = container
+        pillIcon = logo
         pillGlyph = glyph
         updatePillAppearance()
 
+        val maxW = (resources.displayMetrics.widthPixels - sz - dp(6)).coerceAtLeast(dp(6))
+        val maxH = (resources.displayMetrics.heightPixels - sz - dp(80)).coerceAtLeast(dp(80))
         val lp = WindowManager.LayoutParams(
             sz,
             sz,
@@ -246,9 +319,10 @@ class AyXlateAccessibilityService : AccessibilityService() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.END
-            x = lastPillX.coerceAtLeast(dp(8))
-            y = lastPillY.coerceIn(dp(80), resources.displayMetrics.heightPixels - dp(150))
+            x = lastPillX.coerceIn(dp(6), maxW)
+            y = lastPillY.coerceIn(dp(80), maxH)
         }
+        pillLp = lp
 
         var downX = 0f
         var downY = 0f
@@ -312,7 +386,9 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val v = pillView ?: return
         runCatching { wm?.removeView(v) }
         pillView = null
+        pillIcon = null
         pillGlyph = null
+        pillLp = null
     }
 
     private fun toggleLiveTranslate() {
@@ -322,7 +398,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     putExtra("open_ad_unlock", true)
                 }
-                Toast.makeText(this, "Watch a quick ad in browser via AyXlate to unlock", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Watch a 1-min ad in browser via Screen Translate to unlock", Toast.LENGTH_SHORT).show()
                 runCatching { startActivity(unlockIntent) }
                 return
             }
@@ -406,6 +482,39 @@ class AyXlateAccessibilityService : AccessibilityService() {
         "add", "double tap to activate", "edit", "share", "like", "comment",
     )
 
+    private val talkBackSkipPhrases = listOf(
+        "profile picture", "profile photo", "cover photo", "button",
+        "more for ", "more options", "comment on", "share post", "send in ",
+        "react to", "double tap", "go to profile", "view profile",
+        "new notification", "dropdown", "open menu", "active now",
+        "unread", "badge", "navigate up", "like button", "press and hold",
+    )
+
+    private val tabPosSuffixRe = Regex(""",\s*(tab\s+)?\d+\s+of\s+\d+.*$""", RegexOption.IGNORE_CASE)
+    private val selectedSuffixRe = Regex(""",\s*(selected|not selected|new).*$""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Filters out screen-reader-only descriptions on icons/avatars/nav-bars (e.g.
+     * "Home, tab 1 of 5", "Like button", "Raju's profile picture", "More for Raju's post")
+     * while cleanly stripping positional suffixes off visible filter pills ("All, 1 of 4" -> "All").
+     */
+    private fun cleanTalkBackDescription(desc: String, r: Rect): String? {
+        val d = desc.trim()
+        if (d.isEmpty()) return null
+        val lower = d.lowercase()
+        // Never chip top-bar nav icons that have no visible text
+        if (r.top < dp(122) && (lower.contains("tab ") || lower.contains(" of "))) return null
+        if (talkBackSkipPhrases.any { lower.contains(it) }) return null
+        if (Regex("""^tab\s+\d+""", RegexOption.IGNORE_CASE).containsMatchIn(d)) return null
+        val stripped = d
+            .replace(tabPosSuffixRe, "")
+            .replace(selectedSuffixRe, "")
+            .trim()
+        // Skip empty or generic single-word action labels
+        if (stripped.length <= 2 || stripped.lowercase() in uiNoiseDescriptions) return null
+        return stripped
+    }
+
     private fun shouldSkipNodeText(s: String): Boolean {
         if (TranslateEngine.isNoiseText(s)) return true
         if (s.length <= 2) return true
@@ -444,8 +553,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val dm = resources.displayMetrics
         val screenW = dm.widthPixels
         val screenH = dm.heightPixels
-        val minY = dp(48)
-        val maxY = screenH - dp(56)
+        val minY = dp(40)
+        val maxY = screenH - dp(16)
 
         val rawBlocks = ArrayList<TextBlock>()
         val seenKey = HashSet<String>()
@@ -453,17 +562,18 @@ class AyXlateAccessibilityService : AccessibilityService() {
         var visited = 0
 
         fun walk(node: AccessibilityNodeInfo?) {
-            if (node == null || visited >= 750 || rawBlocks.size >= 80) return
+            if (node == null || visited >= 1400 || rawBlocks.size >= 140) return
             visited++
             if (node.isVisibleToUser && !node.isPassword && !node.isEditable) {
+                node.getBoundsInScreen(rect)
                 val ownText = node.text?.takeIf { it.isNotBlank() }?.toString()?.trim().orEmpty()
                 val descText = if (ownText.isEmpty() && node.childCount <= 3) {
-                    node.contentDescription?.takeIf { it.isNotBlank() }?.toString()?.trim().orEmpty()
+                    val rawDesc = node.contentDescription?.takeIf { it.isNotBlank() }?.toString()?.trim().orEmpty()
+                    cleanTalkBackDescription(rawDesc, rect).orEmpty()
                 } else ""
                 val raw = ownText.ifEmpty { descText }
                 if (raw.isNotEmpty() && !shouldSkipNodeText(raw)) {
-                    node.getBoundsInScreen(rect)
-                    val tooTallContainer = ownText.isEmpty() && rect.height() > dp(120)
+                    val tooTallContainer = ownText.isEmpty() && rect.height() > dp(110)
                     if (!tooTallContainer &&
                         rect.width() >= dp(26) && rect.height() >= dp(14) &&
                         rect.top >= minY && rect.bottom <= maxY && rect.left >= 0 && rect.right <= screenW + dp(4) &&
@@ -475,7 +585,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
                                 TextBlock(
                                     original = raw,
                                     rect = Rect(rect),
-                                    isLarge = rect.height() >= dp(32),
+                                    isLarge = rect.height() >= dp(30),
                                 ),
                             )
                         }
@@ -491,10 +601,10 @@ class AyXlateAccessibilityService : AccessibilityService() {
         walk(root)
 
         // Prefer tighter leaf text rects over wide parent containers when rectangles overlap.
-        val blocks = ArrayList<TextBlock>(48)
+        val blocks = ArrayList<TextBlock>(64)
         for (candidate in rawBlocks.sortedBy { it.rect.width().toLong() * it.rect.height().toLong() }) {
-            if (blocks.size >= 48) break
-            val collides = blocks.any { existing -> overlapRatio(existing.rect, candidate.rect) > 0.62f }
+            if (blocks.size >= 64) break
+            val collides = blocks.any { existing -> overlapRatio(existing.rect, candidate.rect) > 0.55f }
             if (!collides) blocks.add(candidate)
         }
 
@@ -565,23 +675,33 @@ class AyXlateAccessibilityService : AccessibilityService() {
             val r = item.rect
             val padH = dp(7)
             val padV = dp(2)
+            val availW = (screenW - (r.left - offX) - dp(6)).coerceAtLeast(dp(56))
+            val targetW = (r.width() + padH * 2).coerceIn(dp(40), availW)
+            val shortSingleLine = item.original.length <= 28 && r.height() <= dp(44)
+            val textSp = when {
+                item.isLarge && item.original.length <= 26 -> 16.5f
+                shortSingleLine && r.width() <= dp(96) -> 12f
+                else -> 12f
+            }
             val chip = TextView(this).apply {
                 text = item.translated
                 setTextColor(Color.parseColor("#111318"))
-                // Soft translucent rounded white pill drawn tightly over each detected text box.
+                // Opaque crisp white rounded chip covers 100% of original text cleanly with zero peek-through.
                 background = GradientDrawable().apply {
-                    cornerRadius = dpF(11f)
-                    setColor(Color.parseColor("#EBFFFFFF"))
+                    cornerRadius = dpF(10f)
+                    setColor(Color.parseColor("#FCFCFE"))
+                    setStroke(dp(1), Color.parseColor("#1F000000"))
                 }
                 setPadding(padH, padV, padH, padV)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (item.isLarge) 14f else 11.5f)
-                typeface = Typeface.create(Typeface.DEFAULT, if (item.isLarge) Typeface.BOLD else Typeface.NORMAL)
-                maxLines = 4
+                minimumWidth = r.width().coerceAtMost(availW)
+                minimumHeight = r.height()
+                gravity = if (shortSingleLine && r.width() <= dp(104)) Gravity.CENTER else Gravity.CENTER_VERTICAL or Gravity.START
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp)
+                typeface = Typeface.create(Typeface.DEFAULT, if (item.isLarge && item.original.length <= 26) Typeface.BOLD else Typeface.NORMAL)
+                maxLines = maxOf(2, (r.height() / dp(16)) + 1)
                 ellipsize = TextUtils.TruncateAt.END
                 elevation = dp(2).toFloat()
             }
-            val availW = (screenW - (r.left - offX) - dp(6)).coerceAtLeast(dp(64))
-            val targetW = (r.width() + padH * 2).coerceIn(dp(44), availW)
             val lp = FrameLayout.LayoutParams(
                 targetW,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -671,7 +791,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
                         status.text = if (pasted) "Inserted: $out" else "Copied: $out"
                         status.visibility = View.VISIBLE
                     } else {
-                        status.text = "Download ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)} model in AyXlate"
+                        status.text = "Download ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)} model in Screen Translate"
                         status.visibility = View.VISIBLE
                     }
                 }
@@ -726,6 +846,6 @@ class AyXlateAccessibilityService : AccessibilityService() {
 
     private fun copyText(text: String) {
         val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        cm.setPrimaryClip(ClipData.newPlainText("AyXlate", text))
+        cm.setPrimaryClip(ClipData.newPlainText("Screen Translate", text))
     }
 }

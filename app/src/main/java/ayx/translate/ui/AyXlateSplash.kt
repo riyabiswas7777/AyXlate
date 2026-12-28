@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,7 +54,7 @@ fun AyXlateSplash(onFinished: () -> Unit) {
         onFinished()
     }
 
-    val word = "AyXlate"
+    val word = "Screen\nTranslate"
     val stars = remember {
         listOf(
             Triple(-112f, -38f, 11f),
@@ -138,9 +139,11 @@ fun AyXlateSplash(onFinished: () -> Unit) {
                 Text(
                     word,
                     color = Color.White,
-                    fontSize = 46.sp,
+                    fontSize = 42.sp,
+                    lineHeight = 46.sp,
+                    textAlign = TextAlign.Center,
                     fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = (-1.5).sp,
+                    letterSpacing = (-1.2).sp,
                 )
             }
             Spacer(Modifier.height(6.dp))

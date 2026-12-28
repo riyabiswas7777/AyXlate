@@ -64,7 +64,7 @@ object BackendClient {
             connectTimeout = 8_000
             readTimeout = 10_000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "AyXlate/${BuildConfig.VERSION_NAME}")
+            setRequestProperty("User-Agent", "ScreenTranslate/${BuildConfig.VERSION_NAME}")
         }
         try {
             if (conn.responseCode !in 200..299) return@runCatching null
@@ -146,7 +146,7 @@ object BackendClient {
     fun ensureChannel(ctx: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
-            val ch = NotificationChannel(CHANNEL_PUSH, "AyXlate Updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            val ch = NotificationChannel(CHANNEL_PUSH, "Screen Translate Updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "App releases and backend announcements"
             }
             nm.createNotificationChannel(ch)

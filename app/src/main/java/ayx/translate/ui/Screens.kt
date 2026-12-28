@@ -117,7 +117,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -130,6 +132,7 @@ import ayx.translate.AyXlateAccessibilityService
 import ayx.translate.BackendClient
 import ayx.translate.BuildConfig
 import ayx.translate.Lang
+import ayx.translate.R
 import ayx.translate.ReleaseHighlight
 import ayx.translate.RemoteRelease
 import ayx.translate.TranslateEngine
@@ -276,13 +279,13 @@ fun HomeScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         AyXlateHeroMorphEmblem(
                             badgeSizeDp = 58,
-                            color = if (accOn && unlocked) ACCENT_GREEN else scheme.onSurface.copy(alpha = 0.14f),
+                            color = if (accOn && unlocked) Color(0xFF000000) else scheme.onSurface.copy(alpha = 0.14f),
                         ) {
-                            Icon(
-                                Icons.Filled.Translate,
-                                null,
-                                tint = if (accOn && unlocked) Color(0xFF0A0D10) else scheme.onSurface,
-                                modifier = Modifier.size(26.dp),
+                            Image(
+                                painter = painterResource(R.drawable.ic_brand_logo),
+                                contentDescription = "Screen Translate",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(50.dp).clip(CircleShape),
                             )
                         }
                         Column(Modifier.weight(1f)) {
@@ -951,7 +954,12 @@ fun QuickTranslateDialog(onDismiss: () -> Unit) {
 @Composable
 fun AdUnlockDialog(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
-    val totalSec = AppPrefs.adWatchSeconds.intValue.coerceIn(5, 120)
+    val totalSec = AppPrefs.adWatchSeconds.intValue.coerceIn(5, 300)
+    val durLabel = when {
+        totalSec == 60 -> "1 min"
+        totalSec % 60 == 0 -> "${totalSec / 60} min"
+        else -> "${totalSec}s"
+    }
     var startedAtMs by remember { mutableStateOf(0L) }
     var elapsedSec by remember { mutableIntStateOf(0) }
     val left = (totalSec - elapsedSec).coerceAtLeast(0)
@@ -977,8 +985,8 @@ fun AdUnlockDialog(onDismiss: () -> Unit) {
                 }
                 Text(Lang.t("Ad Unlock"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(
-                    if (startedAtMs == 0L) "Open the sponsor page in your browser for ${totalSec}s to unlock ${AppPrefs.unlockMinutes.intValue} min of instant screen translation."
-                    else if (left > 0) "Finish viewing in your browser — return here in ${left}s to claim unlock."
+                    if (startedAtMs == 0L) "Open the sponsor page in your browser for $durLabel to unlock ${AppPrefs.unlockMinutes.intValue} min of instant screen translation."
+                    else if (left > 0) "Stay on the sponsor page in your browser — return in ${left}s to unlock."
                     else "Ready! Tap below to activate ${AppPrefs.unlockMinutes.intValue} min unlock.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1005,7 +1013,7 @@ fun AdUnlockDialog(onDismiss: () -> Unit) {
                 ) {
                     Text(
                         when {
-                            startedAtMs == 0L -> "Open browser (${totalSec}s)"
+                            startedAtMs == 0L -> "Open browser ($durLabel)"
                             left > 0 -> "Waiting… ${left}s left"
                             else -> "Claim ${AppPrefs.unlockMinutes.intValue} min Unlock"
                         },
@@ -1081,14 +1089,19 @@ fun WhatsNewDialog(release: RemoteRelease? = null, onDismiss: () -> Unit) {
                         Text(if (hasNewer) "New build" else "Stable", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
                     }
                     Box(Modifier.align(Alignment.Center)) {
-                        AyXlateHeroMorphEmblem(badgeSizeDp = 96, color = Color.White, fast = checking) {
-                            Icon(Icons.Filled.Translate, null, tint = Color(0xFF141518), modifier = Modifier.size(38.dp))
+                        AyXlateHeroMorphEmblem(badgeSizeDp = 96, color = Color(0xFF000000), fast = checking) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_brand_logo),
+                                contentDescription = "Screen Translate",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(80.dp).clip(CircleShape),
+                            )
                         }
                     }
                 }
                 Column(Modifier.padding(horizontal = 22.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(if (hasNewer) "Update available" else "You're up to date", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White)
-                    Text("AyXlate v$version · by iMAYX", style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.68f))
+                    Text("Screen Translate v$version · by iMAYX", style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.68f))
                     val vis = if (expanded) items else items.take(3)
                     vis.forEachIndexed { i, h ->
                         val shape = when (i % 3) { 0 -> BadgeShape.COOKIE_9; 1 -> BadgeShape.CLOVER_4; else -> BadgeShape.PENTAGON }
