@@ -142,6 +142,7 @@ object TranslateEngine {
 
         val src = sourceLang?.takeIf { it.isNotBlank() && it != "auto" }
             ?: detectLanguage(clean)
+            ?: inferScriptLang(clean)
             ?: if (targetLang == AppPrefs.myLang.value) AppPrefs.partnerLang.value else AppPrefs.myLang.value
 
         if (src == targetLang) return@withContext clean
@@ -151,16 +152,68 @@ object TranslateEngine {
 
         val client = getOrCreateTranslator(src, targetLang) ?: return@withContext null
         runCatching {
-            val cond = DownloadConditions.Builder().build()
-            if (downloadedCodes[src] != true || downloadedCodes[targetLang] != true) {
-                client.downloadModelIfNeeded(cond).awaitTask()
-                downloadedCodes[src] = true
-                downloadedCodes[targetLang] = true
-            }
+            ensureModelDownloaded(src, targetLang, client)
             val result = client.translate(clean).awaitTask()
             if (result.isNotBlank()) cache.put(cacheKey, result)
             result
         }.getOrNull()
+    }
+
+    private val downloadMutex = Mutex()
+
+    private suspend fun ensureModelDownloaded(src: String, dst: String, client: Translator) {
+        if (downloadedCodes[src] == true && downloadedCodes[dst] == true) return
+        downloadMutex.withLock {
+            if (downloadedCodes[src] == true && downloadedCodes[dst] == true) return
+            val cond = DownloadConditions.Builder().build()
+            client.downloadModelIfNeeded(cond).awaitTask()
+            downloadedCodes[src] = true
+            downloadedCodes[dst] = true
+        }
+    }
+
+    /**
+     * Fast 0ms Unicode script fallback when ML Kit LanguageID returns "und" on short words
+     * (e.g. "Editor", "Single", "Dashboard").
+     */
+    fun inferScriptLang(text: String): String? {
+        var latin = 0
+        var devanagari = 0
+        var arabic = 0
+        var bengali = 0
+        var cyrillic = 0
+        var cjk = 0
+        var tamil = 0
+        var telugu = 0
+        for (ch in text) {
+            when (ch.code) {
+                in 0x0041..0x007A, in 0x00C0..0x024F -> latin++
+                in 0x0900..0x097F -> devanagari++
+                in 0x0600..0x06FF -> arabic++
+                in 0x0980..0x09FF -> bengali++
+                in 0x0400..0x04FF -> cyrillic++
+                in 0x4E00..0x9FFF -> cjk++
+                in 0x0B80..0x0BFF -> tamil++
+                in 0x0C00..0x0C7F -> telugu++
+            }
+        }
+        val maxNonLatin = maxOf(devanagari, arabic, bengali, cyrillic, cjk, tamil, telugu)
+        if (maxNonLatin >= 2) {
+            return when (maxNonLatin) {
+                devanagari -> "hi"
+                arabic -> "ar"
+                bengali -> "bn"
+                cyrillic -> "ru"
+                cjk -> "zh"
+                tamil -> "ta"
+                telugu -> "te"
+                else -> null
+            }
+        }
+        if (latin >= 2) {
+            return if (AppPrefs.myLang.value == "en" || AppPrefs.partnerLang.value == "en") "en" else null
+        }
+        return null
     }
 
     private suspend fun getOrCreateTranslator(src: String, dst: String): Translator? = poolMutex.withLock {

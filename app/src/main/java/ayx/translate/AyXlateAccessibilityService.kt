@@ -27,7 +27,6 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.compose.runtime.mutableStateOf
@@ -43,12 +42,16 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 /**
- * Privacy-first on-screen translator AccessibilityService.
- * - Strictly ignores apps not enabled by the user in AyXlate -> Apps.
- * - Never reads password fields and never uploads message text to any server.
- * - Uses warm ML Kit LRU translators (~50–120ms) + 600-entry memory cache (0ms hits).
- * - Renders a draggable dark-glass floating pill + instant incoming/reply translation sheet
- *   using TYPE_ACCESSIBILITY_OVERLAY (falls back to TYPE_APPLICATION_OVERLAY if granted).
+ * Live In-Place Screen Translator AccessibilityService:
+ * - Reads BOTH node.text and node.contentDescription (unlocks Facebook, Instagram, Threads, WhatsApp, Telegram).
+ * - Filters strictly to user-enabled apps, ignores passwords, timestamps, URLs & unchanged proper names (e.g. "Raju").
+ * - Auto-detects language BOTH ways:
+ *     * If detected != myLang -> translates to myLang.
+ *     * If detected == myLang -> translates to partnerLang (so English screens still translate when EN <-> HI is picked!).
+ * - Renders soft frosted-white rounded translation chips directly over each detected text box
+ *   using a pass-through FLAG_NOT_TOUCHABLE overlay (never blocks scrolling or taps!).
+ * - Smoothly fades chips out while scrolling and fades fresh chips back in 220ms after scroll stops.
+ * - Steady non-blinking draggable floating pill: tap = toggle live screen translate, long-press = reply translator.
  */
 class AyXlateAccessibilityService : AccessibilityService() {
 
@@ -65,30 +68,36 @@ class AyXlateAccessibilityService : AccessibilityService() {
         }
     }
 
-    private data class ScreenLine(
+    private data class TextBlock(
         val original: String,
-        val isOutgoing: Boolean,
-        val topPx: Int,
-        var translated: String = "",
+        val rect: Rect,
+        val isLarge: Boolean,
+        val translated: String = "",
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var wm: WindowManager? = null
-    private var pillView: View? = null
-    private var panelView: View? = null
-    private var panelList: LinearLayout? = null
-    private var panelLangChip: TextView? = null
-    private var panelAppLabel: TextView? = null
-    private var panelStatus: TextView? = null
-    private var replyPreview: TextView? = null
+    private var pillView: FrameLayout? = null
+    private var pillGlyph: TextView? = null
+    private var liveCanvas: FrameLayout? = null
+    private var replySheet: View? = null
     private var activePkg: String = ""
-    private var panelOpen = false
+    private var liveOn = false
     private var scanJob: Job? = null
     private var pendingScanRunnable: Runnable? = null
+    private var hidePillRunnable: Runnable? = null
     private var lastPillX = 0
     private var lastPillY = 0
     private var lastTranslatedReply = ""
+    private var lastChipSignature = ""
+    private var notifiedDownloadingModel = false
+    private val ignoredSystemPkgs = setOf(
+        "com.android.systemui",
+        "android",
+        "com.google.android.gms",
+        "com.google.android.permissioncontroller",
+    )
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -97,55 +106,80 @@ class AyXlateAccessibilityService : AccessibilityService() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         isServiceActive.value = true
         instance = this
-        lastPillY = dp(260)
+        lastPillX = dp(10)
+        lastPillY = dp(240)
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        removeOverlayViews()
+        removeAllOverlays()
         scope.cancel()
         isServiceActive.value = false
         if (instance === this) instance = null
     }
 
-    override fun onInterrupt() {
-        // Nothing pending
-    }
+    override fun onInterrupt() {}
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
-        if (pkg.isBlank() || pkg == packageName) {
-            if (pkg == packageName) {
-                hidePanel()
-                removePill()
+        if (pkg.isBlank() || pkg in ignoredSystemPkgs || pkg.contains("inputmethod")) return
+
+        if (pkg == packageName) {
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                hideReplySheet()
+                clearLiveChips(immediate = true)
+                liveOn = false
+                updatePillAppearance()
+                scheduleRemovePill(120L)
             }
             return
         }
-        // Ignore transient IME / system bar events so the pill stays rock-solid
-        if (pkg.contains("inputmethod") || pkg == "com.android.systemui") return
 
         if (!AppPrefs.isAppEnabled(pkg) || !AppPrefs.floatingPillEnabled.value) {
-            hidePanel()
-            removePill()
+            // Only hide pill/live chips on real app switch events to prevent background blinking.
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || !AppPrefs.floatingPillEnabled.value) {
+                hideReplySheet()
+                clearLiveChips(immediate = true)
+                liveOn = false
+                updatePillAppearance()
+                scheduleRemovePill(350L)
+            }
             return
         }
 
+        cancelRemovePill()
         activePkg = pkg
         ensurePillShown()
-        if (panelOpen && AppPrefs.autoTranslate.value) {
-            scheduleScan(140L)
+
+        if (!liveOn) return
+
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                // Smoothly fade chips out immediately during scroll, then re-scan once scroll stops.
+                lastChipSignature = ""
+                fadeOutChips()
+                scheduleScan(220L)
+            }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                lastChipSignature = ""
+                fadeOutChips()
+                scheduleScan(260L)
+            }
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                // Only refresh calmly on content updates (never blink pill!).
+                scheduleScan(480L)
+            }
         }
     }
 
-    private fun overlayType(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+    private fun overlayType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         } else {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
-    }
 
     private fun dp(v: Int): Int = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_DIP,
@@ -153,27 +187,56 @@ class AyXlateAccessibilityService : AccessibilityService() {
         resources.displayMetrics,
     ).toInt()
 
+    private fun dpF(v: Float): Float = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP,
+        v,
+        resources.displayMetrics,
+    )
+
+    private fun cancelRemovePill() {
+        hidePillRunnable?.let { mainHandler.removeCallbacks(it) }
+        hidePillRunnable = null
+    }
+
+    private fun scheduleRemovePill(delayMs: Long) {
+        cancelRemovePill()
+        val r = Runnable {
+            removePill()
+        }
+        hidePillRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun updatePillAppearance() {
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(if (liveOn) "#F025D366" else "#EB15181F"))
+            setStroke(dp(1), Color.parseColor(if (liveOn) "#CCFFFFFF" else "#55FFFFFF"))
+        }
+        pillView?.background = bg
+        pillGlyph?.setTextColor(Color.parseColor(if (liveOn) "#08100B" else "#25D366"))
+        pillGlyph?.text = if (liveOn) "ON" else "A⇄"
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun ensurePillShown() {
         if (pillView != null) return
         val w = wm ?: return
         val sz = dp(52)
         val container = FrameLayout(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#E614171D"))
-                setStroke(dp(1), Color.parseColor("#55FFFFFF"))
-            }
-            elevation = dp(8).toFloat()
+            elevation = dp(10).toFloat()
+            alpha = 0f
         }
         val glyph = TextView(this).apply {
             text = "A⇄"
-            setTextColor(Color.parseColor("#25D366"))
-            textSize = 14f
+            textSize = 13.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
         }
         container.addView(glyph, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        pillView = container
+        pillGlyph = glyph
+        updatePillAppearance()
 
         val lp = WindowManager.LayoutParams(
             sz,
@@ -183,8 +246,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.END
-            x = lastPillX.coerceAtLeast(dp(10))
-            y = lastPillY.coerceIn(dp(90), resources.displayMetrics.heightPixels - dp(160))
+            x = lastPillX.coerceAtLeast(dp(8))
+            y = lastPillY.coerceIn(dp(80), resources.displayMetrics.heightPixels - dp(150))
         }
 
         var downX = 0f
@@ -192,20 +255,34 @@ class AyXlateAccessibilityService : AccessibilityService() {
         var startX = 0
         var startY = 0
         var moved = false
+        var longFired = false
+        val longPressRunnable = Runnable {
+            if (!moved) {
+                longFired = true
+                showReplySheet()
+            }
+        }
+
         container.setOnTouchListener { _, ev ->
             when (ev.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = ev.rawX; downY = ev.rawY
                     startX = lp.x; startY = lp.y
                     moved = false
+                    longFired = false
+                    container.animate().scaleX(0.90f).scaleY(0.90f).setDuration(90L).start()
+                    mainHandler.postDelayed(longPressRunnable, 480L)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (downX - ev.rawX).toInt()
                     val dy = (ev.rawY - downY).toInt()
-                    if (abs(dx) > dp(6) || abs(dy) > dp(6)) moved = true
+                    if (abs(dx) > dp(7) || abs(dy) > dp(7)) {
+                        moved = true
+                        mainHandler.removeCallbacks(longPressRunnable)
+                    }
                     if (moved) {
-                        lp.x = (startX + dx).coerceIn(dp(6), resources.displayMetrics.widthPixels - sz - dp(6))
+                        lp.x = (startX + dx).coerceIn(dp(4), resources.displayMetrics.widthPixels - sz - dp(4))
                         lp.y = (startY + dy).coerceIn(dp(60), resources.displayMetrics.heightPixels - sz - dp(60))
                         lastPillX = lp.x
                         lastPillY = lp.y
@@ -213,9 +290,11 @@ class AyXlateAccessibilityService : AccessibilityService() {
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) {
-                        if (panelOpen) hidePanel() else showPanel()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    container.animate().scaleX(1f).scaleY(1f).setDuration(140L).start()
+                    if (!moved && !longFired && ev.action == MotionEvent.ACTION_UP) {
+                        toggleLiveTranslate()
                     }
                     true
                 }
@@ -224,7 +303,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
         }
         runCatching {
             w.addView(container, lp)
-            pillView = container
+            // Gentle steady fade-in (zero blinking!).
+            container.animate().alpha(0.96f).setDuration(180L).start()
         }
     }
 
@@ -232,320 +312,400 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val v = pillView ?: return
         runCatching { wm?.removeView(v) }
         pillView = null
+        pillGlyph = null
     }
 
-    private fun showPanel() {
-        if (panelOpen) return
-        val w = wm ?: return
-        panelOpen = true
-
-        if (!AppPrefs.isTranslationUnlocked()) {
-            val unlockIntent = Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                putExtra("open_ad_unlock", true)
+    private fun toggleLiveTranslate() {
+        if (!liveOn) {
+            if (!AppPrefs.isTranslationUnlocked()) {
+                val unlockIntent = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra("open_ad_unlock", true)
+                }
+                Toast.makeText(this, "Watch a quick ad in browser via AyXlate to unlock", Toast.LENGTH_SHORT).show()
+                runCatching { startActivity(unlockIntent) }
+                return
             }
-            Toast.makeText(this, "Watch a short ad in AyXlate to unlock translation", Toast.LENGTH_SHORT).show()
-            panelOpen = false
-            runCatching { startActivity(unlockIntent) }
+            liveOn = true
+            lastChipSignature = ""
+            notifiedDownloadingModel = false
+            updatePillAppearance()
+            ensureLiveCanvas()
+            scheduleScan(20L)
+        } else {
+            liveOn = false
+            lastChipSignature = ""
+            updatePillAppearance()
+            scanJob?.cancel()
+            pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
+            clearLiveChips(immediate = false)
+        }
+    }
+
+    private fun ensureLiveCanvas() {
+        if (liveCanvas != null) return
+        val w = wm ?: return
+        val canvas = FrameLayout(this)
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+        }
+        runCatching {
+            w.addView(canvas, lp)
+            liveCanvas = canvas
+        }
+    }
+
+    private fun removeLiveCanvas() {
+        val v = liveCanvas ?: return
+        runCatching { wm?.removeView(v) }
+        liveCanvas = null
+    }
+
+    private fun fadeOutChips() {
+        val c = liveCanvas ?: return
+        if (c.childCount == 0) return
+        c.animate().cancel()
+        c.animate().alpha(0f).setDuration(110L).withEndAction {
+            c.removeAllViews()
+        }.start()
+    }
+
+    private fun clearLiveChips(immediate: Boolean) {
+        val c = liveCanvas ?: return
+        c.animate().cancel()
+        if (immediate) {
+            c.removeAllViews()
+            c.alpha = 1f
+        } else {
+            c.animate().alpha(0f).setDuration(160L).withEndAction {
+                c.removeAllViews()
+                c.alpha = 1f
+            }.start()
+        }
+    }
+
+    private fun scheduleScan(delayMs: Long) {
+        pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable { performLiveScan() }
+        pendingScanRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private val uiNoiseDescriptions = setOf(
+        "back", "search", "camera", "menu", "home", "notifications", "notification",
+        "profile picture", "cover photo", "navigate up", "more options", "close",
+        "add", "double tap to activate", "edit", "share", "like", "comment",
+    )
+
+    private fun shouldSkipNodeText(s: String): Boolean {
+        if (TranslateEngine.isNoiseText(s)) return true
+        if (s.length <= 2) return true
+        val lower = s.lowercase()
+        if (lower in uiNoiseDescriptions || lower.startsWith("double tap to")) return true
+        if (s.startsWith("@") && !s.contains(' ')) return true
+        if (Regex("""^[A-Za-z0-9._-]+$""").matches(s) && s.contains('.')) return true
+        return false
+    }
+
+    private fun isCenteredProfileHeading(raw: String, r: Rect, screenW: Int): Boolean {
+        if (raw.contains(' ') || raw.length !in 2..18) return false
+        if (!raw[0].isUpperCase() || !raw.all { it.isLetter() }) return false
+        // Skip standalone centered bold profile name headings (e.g. "Raju" on Facebook profile).
+        val centered = abs(r.centerX() - screenW / 2) <= dp(72)
+        return centered && r.height() >= dp(26)
+    }
+
+    private fun overlapRatio(a: Rect, b: Rect): Float {
+        val left = maxOf(a.left, b.left)
+        val top = maxOf(a.top, b.top)
+        val right = minOf(a.right, b.right)
+        val bottom = minOf(a.bottom, b.bottom)
+        if (right <= left || bottom <= top) return 0f
+        val inter = (right - left).toFloat() * (bottom - top).toFloat()
+        val smaller = minOf(a.width().toFloat() * a.height().toFloat(), b.width().toFloat() * b.height().toFloat())
+        return if (smaller <= 0f) 0f else inter / smaller
+    }
+
+    private fun performLiveScan() {
+        if (!liveOn) return
+        val root = rootInActiveWindow ?: return
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg == packageName || !AppPrefs.isAppEnabled(pkg)) return
+
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels
+        val screenH = dm.heightPixels
+        val minY = dp(48)
+        val maxY = screenH - dp(56)
+
+        val rawBlocks = ArrayList<TextBlock>()
+        val seenKey = HashSet<String>()
+        val rect = Rect()
+        var visited = 0
+
+        fun walk(node: AccessibilityNodeInfo?) {
+            if (node == null || visited >= 750 || rawBlocks.size >= 80) return
+            visited++
+            if (node.isVisibleToUser && !node.isPassword && !node.isEditable) {
+                val ownText = node.text?.takeIf { it.isNotBlank() }?.toString()?.trim().orEmpty()
+                val descText = if (ownText.isEmpty() && node.childCount <= 3) {
+                    node.contentDescription?.takeIf { it.isNotBlank() }?.toString()?.trim().orEmpty()
+                } else ""
+                val raw = ownText.ifEmpty { descText }
+                if (raw.isNotEmpty() && !shouldSkipNodeText(raw)) {
+                    node.getBoundsInScreen(rect)
+                    val tooTallContainer = ownText.isEmpty() && rect.height() > dp(120)
+                    if (!tooTallContainer &&
+                        rect.width() >= dp(26) && rect.height() >= dp(14) &&
+                        rect.top >= minY && rect.bottom <= maxY && rect.left >= 0 && rect.right <= screenW + dp(4) &&
+                        !isCenteredProfileHeading(raw, rect, screenW)
+                    ) {
+                        val key = "${rect.top / 16}|${rect.left / 24}|$raw"
+                        if (seenKey.add(key)) {
+                            rawBlocks.add(
+                                TextBlock(
+                                    original = raw,
+                                    rect = Rect(rect),
+                                    isLarge = rect.height() >= dp(32),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            val count = node.childCount
+            for (i in 0 until count) {
+                val child = node.getChild(i) ?: continue
+                walk(child)
+            }
+        }
+        walk(root)
+
+        // Prefer tighter leaf text rects over wide parent containers when rectangles overlap.
+        val blocks = ArrayList<TextBlock>(48)
+        for (candidate in rawBlocks.sortedBy { it.rect.width().toLong() * it.rect.height().toLong() }) {
+            if (blocks.size >= 48) break
+            val collides = blocks.any { existing -> overlapRatio(existing.rect, candidate.rect) > 0.62f }
+            if (!collides) blocks.add(candidate)
+        }
+
+        if (blocks.isEmpty()) {
+            lastChipSignature = ""
+            clearLiveChips(immediate = false)
             return
         }
 
+        val my = AppPrefs.myLang.value
+        val partner = AppPrefs.partnerLang.value
+        val auto = AppPrefs.autoDetectSource.value
+        if (!notifiedDownloadingModel &&
+            (TranslateEngine.downloadedCodes[my] != true || TranslateEngine.downloadedCodes[partner] != true)
+        ) {
+            notifiedDownloadingModel = true
+            Toast.makeText(this, "Preparing offline language model…", Toast.LENGTH_SHORT).show()
+        }
+
+        scanJob?.cancel()
+        scanJob = scope.launch {
+            val results = withContext(Dispatchers.Default) {
+                blocks.map { blk ->
+                    async {
+                        val detected = if (auto) {
+                            TranslateEngine.detectLanguage(blk.original) ?: TranslateEngine.inferScriptLang(blk.original)
+                        } else null
+                        // Smart bidirectional auto-detect:
+                        // If detected != myLang -> translate to myLang.
+                        // If detected == myLang (e.g. English Facebook with EN <-> HI) -> translate to partnerLang!
+                        val target = when {
+                            detected != null && detected != my -> my
+                            detected != null && detected == my && partner != my -> partner
+                            else -> my
+                        }
+                        val src = detected ?: partner
+                        if (src == target) return@async null
+                        val out = TranslateEngine.translate(blk.original, src, target)?.trim().orEmpty()
+                        // Skip unchanged words / proper names (e.g. "Raju" -> "Raju")!
+                        if (out.isEmpty() || out.equals(blk.original, ignoreCase = true)) null
+                        else blk.copy(translated = out)
+                    }
+                }.awaitAll().filterNotNull()
+            }
+
+            if (!liveOn) return@launch
+            val sig = results.joinToString("\n") { "${it.rect.left},${it.rect.top}:${it.translated}" }
+            if (sig == lastChipSignature && (liveCanvas?.childCount ?: 0) > 0) return@launch
+            lastChipSignature = sig
+            renderLiveChips(results)
+        }
+    }
+
+    private fun renderLiveChips(items: List<TextBlock>) {
+        ensureLiveCanvas()
+        val canvas = liveCanvas ?: return
+        val loc = IntArray(2)
+        canvas.getLocationOnScreen(loc)
+        val offX = loc[0]
+        val offY = loc[1]
+        val screenW = resources.displayMetrics.widthPixels
+
+        canvas.animate().cancel()
+        canvas.removeAllViews()
+        canvas.alpha = 0f
+
+        for (item in items) {
+            val r = item.rect
+            val padH = dp(7)
+            val padV = dp(2)
+            val chip = TextView(this).apply {
+                text = item.translated
+                setTextColor(Color.parseColor("#111318"))
+                // Soft translucent rounded white pill drawn tightly over each detected text box.
+                background = GradientDrawable().apply {
+                    cornerRadius = dpF(11f)
+                    setColor(Color.parseColor("#EBFFFFFF"))
+                }
+                setPadding(padH, padV, padH, padV)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (item.isLarge) 14f else 11.5f)
+                typeface = Typeface.create(Typeface.DEFAULT, if (item.isLarge) Typeface.BOLD else Typeface.NORMAL)
+                maxLines = 4
+                ellipsize = TextUtils.TruncateAt.END
+                elevation = dp(2).toFloat()
+            }
+            val availW = (screenW - (r.left - offX) - dp(6)).coerceAtLeast(dp(64))
+            val targetW = (r.width() + padH * 2).coerceIn(dp(44), availW)
+            val lp = FrameLayout.LayoutParams(
+                targetW,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                leftMargin = (r.left - offX - padH / 2).coerceAtLeast(dp(4))
+                topMargin = (r.top - offY - padV).coerceAtLeast(dp(2))
+            }
+            canvas.addView(chip, lp)
+        }
+        // Smooth fade-in after scroll settles!
+        canvas.animate().alpha(1f).setDuration(180L).start()
+    }
+
+    // ── Compact Reply Translator sheet (opened via long-press on floating pill) ──
+
+    private fun showReplySheet() {
+        if (replySheet != null) return
+        val w = wm ?: return
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = GradientDrawable().apply {
-                cornerRadius = dp(26).toFloat()
-                setColor(Color.parseColor("#F0121419"))
+                cornerRadius = dp(24).toFloat()
+                setColor(Color.parseColor("#F212151B"))
                 setStroke(dp(1), Color.parseColor("#33FFFFFF"))
             }
             elevation = dp(12).toFloat()
         }
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val hdr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val title = TextView(this).apply {
+            text = "Reply (${AppPrefs.myLang.value.uppercase()} → ${AppPrefs.partnerLang.value.uppercase()})"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val appLbl = TextView(this).apply {
-            text = friendlyAppName(activePkg)
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        val statusLbl = TextView(this).apply {
-            text = "Reading screen…"
-            setTextColor(Color.parseColor("#9BA1AD"))
-            textSize = 11f
-        }
-        titleCol.addView(appLbl)
-        titleCol.addView(statusLbl)
-        panelAppLabel = appLbl
-        panelStatus = statusLbl
-
-        val langChip = TextView(this).apply {
-            text = "${if (AppPrefs.autoDetectSource.value) "Auto" else AppPrefs.partnerLang.value.uppercase()} ⇄ ${AppPrefs.myLang.value.uppercase()}"
-            setTextColor(Color.parseColor("#111318"))
-            textSize = 12f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(16).toFloat()
-                setColor(Color.parseColor("#25D366"))
-            }
-            setOnClickListener {
-                AppPrefs.swapLanguages()
-                text = "${if (AppPrefs.autoDetectSource.value) "Auto" else AppPrefs.partnerLang.value.uppercase()} ⇄ ${AppPrefs.myLang.value.uppercase()}"
-                scheduleScan(10L)
-            }
-        }
-        panelLangChip = langChip
-
-        val closeBtn = TextView(this).apply {
+        val close = TextView(this).apply {
             text = "✕"
             setTextColor(Color.WHITE)
             textSize = 16f
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(4), dp(4), dp(4))
-            setOnClickListener { hidePanel() }
+            setPadding(dp(10), dp(2), dp(2), dp(2))
+            setOnClickListener { hideReplySheet() }
         }
-        header.addView(titleCol)
-        header.addView(langChip)
-        header.addView(closeBtn)
-        root.addView(header)
+        hdr.addView(title); hdr.addView(close)
+        root.addView(hdr)
 
-        val divider = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
-                topMargin = dp(8)
-                bottomMargin = dp(8)
-            }
-            setBackgroundColor(Color.parseColor("#1FFFFFFF"))
-        }
-        root.addView(divider)
-
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(230))
-        }
-        val list = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        scroll.addView(list)
-        root.addView(scroll)
-        panelList = list
-
-        // Outgoing Reply Translator bar (type in my language -> translate -> paste directly into chat!)
-        val replyRow = LinearLayout(this).apply {
+        val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
-            }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
         }
-        val replyInput = EditText(this).apply {
-            hint = "Type reply (${AppPrefs.myLang.value.uppercase()} → ${AppPrefs.partnerLang.value.uppercase()})"
-            setHintTextColor(Color.parseColor("#7A808D"))
+        val input = EditText(this).apply {
+            hint = "Type reply…"
+            setHintTextColor(Color.parseColor("#8A909D"))
             setTextColor(Color.WHITE)
             textSize = 13f
             setSingleLine(true)
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setColor(Color.parseColor("#242833"))
-            }
+            background = GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(Color.parseColor("#242833")) }
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val goBtn = Button(this).apply {
-            text = "Send"
+        val status = TextView(this).apply {
+            setTextColor(Color.parseColor("#25D366"))
+            textSize = 12f
+            visibility = View.GONE
+            setPadding(dp(4), dp(6), dp(4), 0)
+            setOnClickListener {
+                if (lastTranslatedReply.isNotBlank()) copyText(lastTranslatedReply)
+            }
+        }
+        val sendBtn = Button(this).apply {
+            text = "Translate"
             isAllCaps = false
             setTextColor(Color.parseColor("#111318"))
             textSize = 12f
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setColor(Color.WHITE)
-            }
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)).apply {
-                marginStart = dp(6)
-            }
+            background = GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(Color.parseColor("#25D366")) }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginStart = dp(6) }
             setOnClickListener {
-                val txt = replyInput.text?.toString()?.trim().orEmpty()
+                val txt = input.text?.toString()?.trim().orEmpty()
                 if (txt.isEmpty()) return@setOnClickListener
-                panelStatus?.text = "Translating reply…"
                 scope.launch {
                     val out = TranslateEngine.translate(txt, AppPrefs.myLang.value, AppPrefs.partnerLang.value)
                     if (!out.isNullOrBlank()) {
                         lastTranslatedReply = out
-                        replyPreview?.text = out
-                        replyPreview?.visibility = View.VISIBLE
-                        val inserted = insertIntoActiveInput(out)
+                        val pasted = insertIntoActiveInput(out)
                         copyText(out)
-                        panelStatus?.text = if (inserted) "Inserted into chat!" else "Copied — paste in chat"
+                        status.text = if (pasted) "Inserted: $out" else "Copied: $out"
+                        status.visibility = View.VISIBLE
                     } else {
-                        panelStatus?.text = "Download ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)} model first"
+                        status.text = "Download ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)} model in AyXlate"
+                        status.visibility = View.VISIBLE
                     }
                 }
             }
         }
-        replyRow.addView(replyInput)
-        replyRow.addView(goBtn)
-        root.addView(replyRow)
+        row.addView(input); row.addView(sendBtn)
+        root.addView(row); root.addView(status)
 
-        val preview = TextView(this).apply {
-            visibility = View.GONE
-            setTextColor(Color.parseColor("#25D366"))
-            textSize = 12f
-            setPadding(dp(4), dp(6), dp(4), dp(2))
-            setOnClickListener {
-                if (lastTranslatedReply.isNotBlank()) {
-                    copyText(lastTranslatedReply)
-                    Toast.makeText(this@AyXlateAccessibilityService, "Copied", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-        replyPreview = preview
-        root.addView(preview)
-
-        val panelW = (resources.displayMetrics.widthPixels - dp(24)).coerceAtMost(dp(420))
         val lp = WindowManager.LayoutParams(
-            panelW,
+            (resources.displayMetrics.widthPixels - dp(24)).coerceAtMost(dp(410)),
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType(),
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(92)
+            y = dp(90)
         }
         runCatching {
             w.addView(root, lp)
-            panelView = root
-            scheduleScan(20L)
+            replySheet = root
         }
     }
 
-    private fun hidePanel() {
-        panelOpen = false
-        scanJob?.cancel()
-        val v = panelView ?: return
+    private fun hideReplySheet() {
+        val v = replySheet ?: return
         runCatching { wm?.removeView(v) }
-        panelView = null
-        panelList = null
-        panelLangChip = null
-        panelAppLabel = null
-        panelStatus = null
-        replyPreview = null
+        replySheet = null
     }
 
-    private fun removeOverlayViews() {
-        hidePanel()
+    private fun removeAllOverlays() {
+        hideReplySheet()
+        removeLiveCanvas()
         removePill()
-    }
-
-    private fun scheduleScan(delayMs: Long) {
-        pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
-        val r = Runnable { performScan() }
-        pendingScanRunnable = r
-        mainHandler.postDelayed(r, delayMs)
-    }
-
-    private fun performScan() {
-        if (!panelOpen) return
-        val root = rootInActiveWindow ?: return
-        val pkg = root.packageName?.toString().orEmpty()
-        if (pkg == packageName || !AppPrefs.isAppEnabled(pkg)) return
-
-        val screenW = resources.displayMetrics.widthPixels
-        val lines = ArrayList<ScreenLine>()
-        val seen = HashSet<String>()
-        val rect = Rect()
-        var visited = 0
-
-        fun walk(node: AccessibilityNodeInfo?) {
-            if (node == null || visited >= 110 || lines.size >= 18) return
-            visited++
-            if (node.isVisibleToUser && !node.isPassword && !node.isEditable) {
-                val raw = node.text?.toString()?.trim().orEmpty()
-                if (raw.isNotEmpty() && !TranslateEngine.isNoiseText(raw) && seen.add(raw)) {
-                    node.getBoundsInScreen(rect)
-                    if (rect.width() > dp(24) && rect.height() > dp(12)) {
-                        val isOut = rect.centerX() > screenW * 0.52f
-                        lines.add(ScreenLine(original = raw, isOutgoing = isOut, topPx = rect.top))
-                    }
-                }
-            }
-            val count = node.childCount
-            for (i in 0 until count) {
-                walk(node.getChild(i))
-            }
-        }
-        walk(root)
-        lines.sortBy { it.topPx }
-
-        if (lines.isEmpty()) {
-            panelStatus?.text = "No chat text detected on screen"
-            return
-        }
-
-        val t0 = System.currentTimeMillis()
-        panelStatus?.text = "Translating ${lines.size} messages…"
-        scanJob?.cancel()
-        scanJob = scope.launch {
-            val target = AppPrefs.myLang.value
-            val srcHint = if (AppPrefs.autoDetectSource.value) "auto" else AppPrefs.partnerLang.value
-            val translated = withContext(Dispatchers.Default) {
-                lines.map { line ->
-                    async {
-                        val res = TranslateEngine.translate(line.original, srcHint, target) ?: line.original
-                        line.copy(translated = res)
-                    }
-                }.awaitAll()
-            }
-            val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-            renderTranslatedLines(translated, ms)
-        }
-    }
-
-    private fun renderTranslatedLines(lines: List<ScreenLine>, elapsedMs: Long) {
-        val list = panelList ?: return
-        list.removeAllViews()
-        panelStatus?.text = "Done in ${elapsedMs}ms · ${lines.size} lines · tap to copy"
-        for (line in lines) {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(11), dp(8), dp(11), dp(8))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(16).toFloat()
-                    setColor(Color.parseColor(if (line.isOutgoing) "#202A3A" else "#20232B"))
-                }
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(6)
-                }
-                setOnClickListener {
-                    copyText(line.translated)
-                    Toast.makeText(this@AyXlateAccessibilityService, "Copied translation", Toast.LENGTH_SHORT).show()
-                }
-            }
-            val orig = TextView(this).apply {
-                text = line.original
-                setTextColor(Color.parseColor("#8D93A0"))
-                textSize = 11f
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            val out = TextView(this).apply {
-                text = line.translated
-                setTextColor(Color.WHITE)
-                textSize = 13.5f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-            }
-            card.addView(orig)
-            card.addView(out)
-            list.addView(card)
-        }
     }
 
     private fun insertIntoActiveInput(text: String): Boolean {
@@ -554,15 +714,13 @@ class AyXlateAccessibilityService : AccessibilityService() {
             if (node == null) return null
             if (node.isEditable && node.isVisibleToUser && !node.isPassword) return node
             for (i in 0 until node.childCount) {
-                val found = findEditable(node.getChild(i))
-                if (found != null) return found
+                val f = findEditable(node.getChild(i))
+                if (f != null) return f
             }
             return null
         }
         val target = findEditable(root) ?: return false
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        }
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
         return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
@@ -570,9 +728,4 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         cm.setPrimaryClip(ClipData.newPlainText("AyXlate", text))
     }
-
-    private fun friendlyAppName(pkg: String): String = runCatching {
-        val info = packageManager.getApplicationInfo(pkg, 0)
-        packageManager.getApplicationLabel(info).toString()
-    }.getOrDefault(pkg.substringAfterLast('.'))
 }
