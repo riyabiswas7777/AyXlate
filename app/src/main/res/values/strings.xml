@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AyXlate</string>
+    <string name="accessibility_label">AyXlate Screen Translator</string>
+    <string name="accessibility_desc">Reads visible chat messages only inside the apps you enable so AyXlate can show instant offline translations over them. Passwords are ignored and message history is never uploaded.</string>
+</resources>

@@ -1,0 +1,1101 @@
+package ayx.translate.ui
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
+import android.net.Uri
+import android.provider.Settings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import ayx.translate.AppPrefs
+import ayx.translate.AyXlateAccessibilityService
+import ayx.translate.BackendClient
+import ayx.translate.BuildConfig
+import ayx.translate.Lang
+import ayx.translate.ReleaseHighlight
+import ayx.translate.RemoteRelease
+import ayx.translate.TranslateEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val ACCENT_GREEN = Color(0xFF25D366)
+
+data class InstalledAppEntry(
+    val pkg: String,
+    val label: String,
+)
+
+private fun drawableToBitmap(d: Drawable, px: Int = 96): ImageBitmap {
+    val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+    val c = Canvas(bmp)
+    d.setBounds(0, 0, px, px)
+    d.draw(c)
+    return bmp.asImageBitmap()
+}
+
+// ── Expressive Bento Card (exact monochrome tonal style + scroll-rotating watermark) ──
+
+@Composable
+fun AyXlateBentoCard(
+    icon: ImageVector,
+    title: String,
+    sub: String?,
+    badgeShape: BadgeShape,
+    tone: Int,
+    spin: Animatable<Float, *>,
+    modifier: Modifier = Modifier,
+    middle: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val dark = AppPrefs.darkMode.value
+    val (container, content) = if (dark) {
+        when (tone % 3) {
+            1 -> Color(0xFF6B6D72) to Color.White
+            2 -> Color(0xFFDADCDF) to Color(0xFF141517)
+            else -> Color(0xFF3E4044) to Color(0xFFF3F4F6)
+        }
+    } else {
+        when (tone % 3) {
+            1 -> Color(0xFFCFD4DC) to Color(0xFF15181C)
+            2 -> Color(0xFF1F2227) to Color.White
+            else -> Color(0xFFEAECEF) to Color(0xFF15181C)
+        }
+    }
+    val tint = lerp(container, content, 0.14f)
+    val backdrop = lerp(container, content, 0.10f)
+    val shape = remember(badgeShape) { ayxBadgeShape(badgeShape) }
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.95f else 1f, spring(0.72f, 500f), label = "bcScale")
+    val corner by animateDpAsState(if (pressed) 18.dp else 28.dp, spring(0.75f, 460f), label = "bcCorner")
+    val turn by animateFloatAsState(if (pressed) 24f else 0f, spring(0.7f, 280f), label = "bcTurn")
+
+    Box(
+        modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(corner.coerceAtLeast(0.dp)))
+            .background(container)
+            .drawWithCache {
+                val d = 112.dp.toPx()
+                val outline = shape.createOutline(Size(d, d), layoutDirection, this)
+                val x = if (layoutDirection == LayoutDirection.Rtl) -d * 0.4f else size.width - d * 0.6f
+                val y = -d * 0.36f
+                onDrawBehind {
+                    translate(x, y) {
+                        rotate(spin.value + turn, Offset(d * 0.5f, d * 0.5f)) {
+                            drawOutline(outline, backdrop)
+                        }
+                    }
+                }
+            }
+            .clickable(interactionSource = src, indication = LocalIndication.current, role = Role.Button, onClick = onClick),
+    ) {
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(Modifier.size(40.dp).background(tint, shape), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = content, modifier = Modifier.size(22.dp))
+            }
+            if (middle != null) middle()
+            Column(Modifier.padding(top = 6.dp)) {
+                Text(Lang.t(title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = content, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (!sub.isNullOrBlank()) {
+                    Text(sub, style = MaterialTheme.typography.bodySmall, color = content.copy(alpha = 0.78f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+// ── HOME TAB ─────────────────────────────────────────────────────────────────
+
+@Composable
+fun HomeScreen(
+    listState: LazyListState,
+    onOpenApps: () -> Unit,
+    onOpenModels: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenAdUnlock: () -> Unit,
+    onOpenQuickTest: () -> Unit,
+    onOpenWhatsNew: () -> Unit,
+    onOpenLanguages: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val spin = remember { Animatable(0f) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex * 180f + listState.firstVisibleItemScrollOffset * 0.45f }
+            .collectLatest { px ->
+                spin.animateTo(px * 0.16f, spring(Spring.DampingRatioNoBouncy, 26f))
+            }
+    }
+
+    val accOn = AyXlateAccessibilityService.isAccessibilityEnabled(ctx)
+    val unlocked = AppPrefs.isTranslationUnlocked()
+    val remMin = AppPrefs.remainingUnlockMinutes()
+    val appCount = AppPrefs.enabledApps.size
+    val dlCount = TranslateEngine.downloadedCodes.size
+    val scheme = MaterialTheme.colorScheme
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 112.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Live Status Hero Card
+        item(key = "hero_status") {
+            Surface(
+                shape = RoundedCornerShape(30.dp),
+                color = scheme.surfaceContainer,
+                border = BorderStroke(1.dp, scheme.onSurface.copy(alpha = 0.08f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        AyXlateHeroMorphEmblem(
+                            badgeSizeDp = 58,
+                            color = if (accOn && unlocked) ACCENT_GREEN else scheme.onSurface.copy(alpha = 0.14f),
+                        ) {
+                            Icon(
+                                Icons.Filled.Translate,
+                                null,
+                                tint = if (accOn && unlocked) Color(0xFF0A0D10) else scheme.onSurface,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                when {
+                                    !accOn -> Lang.t("Setup needed")
+                                    !unlocked -> Lang.t("Locked")
+                                    else -> Lang.t("Active")
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.onSurface,
+                            )
+                            Text(
+                                when {
+                                    !accOn -> "Enable Accessibility to show floating pill in selected apps"
+                                    !unlocked -> "Watch a quick ad to unlock instant translation"
+                                    AppPrefs.adEnabled.value -> "${remMin} min left · ${TranslateEngine.labelFor(AppPrefs.myLang.value)} ⇄ ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)}"
+                                    else -> "Unlimited · ${TranslateEngine.labelFor(AppPrefs.myLang.value)} ⇄ ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (!accOn) {
+                                    runCatching { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                                } else if (!unlocked) {
+                                    onOpenAdUnlock()
+                                } else {
+                                    onOpenQuickTest()
+                                }
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (accOn && unlocked) ACCENT_GREEN else scheme.primary,
+                                contentColor = Color(0xFF0B0E11),
+                            ),
+                            modifier = Modifier.weight(1f).height(46.dp),
+                        ) {
+                            Icon(
+                                if (!accOn) Icons.Filled.AccessibilityNew else if (!unlocked) Icons.Filled.PlayArrow else Icons.Filled.Speed,
+                                null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (!accOn) Lang.t("Enable Accessibility") else if (!unlocked) Lang.t("Watch ad to unlock") else Lang.t("Quick Translate"),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Row 1: Tall Models Card + Selected Apps & Ad Unlock stacked right
+        item(key = "bento_r1") {
+            Row(Modifier.fillMaxWidth().height(228.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AyXlateBentoCard(
+                    icon = Icons.Filled.Language,
+                    title = "Language Models",
+                    sub = "$dlCount downloaded · ~0.1s offline",
+                    badgeShape = BadgeShape.COOKIE_9,
+                    tone = 1,
+                    spin = spin,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    middle = {
+                        Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+                            listOf(Color.White, Color(0xFFCBCED3), ACCENT_GREEN).forEach { dot ->
+                                Box(Modifier.size(26.dp).background(Color.Black.copy(alpha = 0.22f), CircleShape).padding(2.dp).background(dot, CircleShape))
+                            }
+                        }
+                    },
+                    onClick = onOpenModels,
+                )
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AyXlateBentoCard(
+                        icon = Icons.Filled.Apps,
+                        title = "Selected Apps",
+                        sub = "$appCount enabled",
+                        badgeShape = BadgeShape.CLOVER_4,
+                        tone = 0,
+                        spin = spin,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        onClick = onOpenApps,
+                    )
+                    AyXlateBentoCard(
+                        icon = Icons.Filled.LockOpen,
+                        title = "Ad Unlock",
+                        sub = if (unlocked) "${remMin}m left" else "Tap to unlock",
+                        badgeShape = BadgeShape.COOKIE_6,
+                        tone = 2,
+                        spin = spin,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        onClick = onOpenAdUnlock,
+                    )
+                }
+            }
+        }
+
+        // Row 2: Wide Quick Translate sandbox
+        item(key = "bento_r2") {
+            AyXlateBentoCard(
+                icon = Icons.Filled.AutoAwesome,
+                title = "Quick Translate",
+                sub = "Test instant on-device translation before opening chat",
+                badgeShape = BadgeShape.COOKIE_12,
+                tone = 0,
+                spin = spin,
+                modifier = Modifier.fillMaxWidth().height(102.dp),
+                onClick = onOpenQuickTest,
+            )
+        }
+
+        // Row 3: App Language | Updates
+        item(key = "bento_r3") {
+            Row(Modifier.fillMaxWidth().height(114.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AyXlateBentoCard(
+                    icon = Icons.Filled.Translate,
+                    title = "App Language",
+                    sub = Lang.currentName(),
+                    badgeShape = BadgeShape.SUNNY,
+                    tone = 2,
+                    spin = spin,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    onClick = onOpenLanguages,
+                )
+                AyXlateBentoCard(
+                    icon = Icons.Filled.SystemUpdate,
+                    title = "Updates",
+                    sub = "v${BuildConfig.VERSION_NAME}",
+                    badgeShape = BadgeShape.PENTAGON,
+                    tone = 1,
+                    spin = spin,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    onClick = onOpenWhatsNew,
+                )
+            }
+        }
+
+        // Row 4: Appearance / Settings shortcut
+        item(key = "bento_r4") {
+            AyXlateBentoCard(
+                icon = Icons.Filled.Palette,
+                title = "Appearance",
+                sub = "Theme, 10 palettes & 8 morphing loading shapes",
+                badgeShape = BadgeShape.FLOWER,
+                tone = 0,
+                spin = spin,
+                modifier = Modifier.fillMaxWidth().height(98.dp),
+                onClick = onOpenSettings,
+            )
+        }
+    }
+}
+
+// ── APPS TAB (pick ANY installed app on the device!) ─────────────────────────
+
+@Composable
+fun AppsPickerScreen() {
+    val ctx = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    val apps by produceState<List<InstalledAppEntry>>(emptyList()) {
+        value = withContext(Dispatchers.IO) {
+            val pm = ctx.packageManager
+            pm.getInstalledApplications(0)
+                .filter { info ->
+                    info.packageName != ctx.packageName &&
+                        ((info.flags and ApplicationInfo.FLAG_SYSTEM) == 0 ||
+                            pm.getLaunchIntentForPackage(info.packageName) != null)
+                }
+                .map { info -> InstalledAppEntry(info.packageName, pm.getApplicationLabel(info).toString()) }
+                .distinctBy { it.pkg }
+                .sortedWith(compareByDescending<InstalledAppEntry> { AppPrefs.isAppEnabled(it.pkg) }.thenBy { it.label.lowercase() })
+        }
+    }
+    val filtered = remember(apps, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) apps else apps.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }
+    }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text(Lang.t("Search apps")) },
+            leadingIcon = { Icon(Icons.Filled.Search, null) },
+            singleLine = true,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "${AppPrefs.enabledApps.size} apps selected · Floating pill appears only in enabled apps",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+        )
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(filtered, key = { it.pkg }) { app ->
+                val enabled = AppPrefs.isAppEnabled(app.pkg)
+                val iconBmp by produceState<ImageBitmap?>(null, app.pkg) {
+                    value = withContext(Dispatchers.IO) {
+                        runCatching { drawableToBitmap(ctx.packageManager.getApplicationIcon(app.pkg)) }.getOrNull()
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth().clickable { AppPrefs.setAppEnabled(app.pkg, !enabled) },
+                ) {
+                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (iconBmp != null) {
+                            Image(iconBmp!!, app.label, modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)))
+                        } else {
+                            Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh))
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(app.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(app.pkg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Switch(checked = enabled, onCheckedChange = { AppPrefs.setAppEnabled(app.pkg, it) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── MODELS TAB (59 offline ML Kit neural language models) ────────────────────
+
+@Composable
+fun ModelsScreen() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { TranslateEngine.refreshDownloadedModels() }
+
+    val models = remember(query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) TranslateEngine.allModels
+        else TranslateEngine.allModels.filter { it.displayName.lowercase().contains(q) || it.nativeName.lowercase().contains(q) || it.code.lowercase().contains(q) }
+    }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(10.dp))
+        // Language pair selector card
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(Modifier.weight(1f)) {
+                    Text("My Language", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(TranslateEngine.labelFor(AppPrefs.myLang.value), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                Surface(
+                    onClick = { AppPrefs.swapLanguages() },
+                    shape = CircleShape,
+                    color = ACCENT_GREEN,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.SwapHoriz, "swap", tint = Color(0xFF0B0E11))
+                    }
+                }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                    Text("Partner Language", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(TranslateEngine.labelFor(AppPrefs.partnerLang.value), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text(Lang.t("Search languages")) },
+            leadingIcon = { Icon(Icons.Filled.Search, null) },
+            singleLine = true,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(6.dp))
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(models, key = { it.code }) { m ->
+                val ready = TranslateEngine.downloadedCodes[m.code] == true
+                val busy = TranslateEngine.downloadingCodes[m.code] == true
+                val isMine = AppPrefs.myLang.value == m.code
+                val isPartner = AppPrefs.partnerLang.value == m.code
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = if (isMine || isPartner) BorderStroke(1.dp, ACCENT_GREEN.copy(alpha = 0.55f)) else null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("${m.displayName} (${m.code.uppercase()})", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            Text(
+                                buildString {
+                                    append(m.nativeName)
+                                    if (ready) append(" · ${Lang.t("Ready offline")}")
+                                    if (isMine) append(" · My")
+                                    if (isPartner) append(" · Partner")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (ready) ACCENT_GREEN else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (busy) {
+                            AyXlateLoadingIndicator(size = 24.dp, color = ACCENT_GREEN)
+                        } else if (ready) {
+                            TextButton(onClick = { AppPrefs.setMyLang(m.code) }) { Text("Me") }
+                            TextButton(onClick = { AppPrefs.setPartnerLang(m.code) }) { Text("Other") }
+                            Surface(
+                                onClick = {
+                                    scope.launch {
+                                        val ok = TranslateEngine.deleteModel(m.code)
+                                        Toast.makeText(ctx, if (ok) "Removed ${m.displayName}" else "Failed to remove", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Filled.DeleteOutline, "delete", modifier = Modifier.size(17.dp))
+                                }
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        val ok = TranslateEngine.downloadModel(m.code)
+                                        Toast.makeText(ctx, if (ok) "${m.displayName} ready offline!" else "Download failed — check network", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Icon(Icons.Filled.Download, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(Lang.t("Download"), style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── SETTINGS TAB ─────────────────────────────────────────────────────────────
+
+@Composable
+fun SettingsScreen(
+    onOpenAdUnlock: () -> Unit,
+    onOpenWhatsNew: () -> Unit,
+    onOpenLanguages: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scheme = MaterialTheme.colorScheme
+    var syncMsg by remember { mutableStateOf("") }
+    var syncing by remember { mutableStateOf(false) }
+    val accOn = AyXlateAccessibilityService.isAccessibilityEnabled(ctx)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            SettingsCard("Translation") {
+                ToggleRow("Auto-detect language", "Detect partner language in <10ms", AppPrefs.autoDetectSource.value) { AppPrefs.setAutoDetectSource(it) }
+                HorizontalDivider(color = scheme.onSurface.copy(alpha = 0.06f))
+                ToggleRow("Auto-translate on scroll", "Refresh translations smoothly when scrolling chats", AppPrefs.autoTranslate.value) { AppPrefs.setAutoTranslate(it) }
+                HorizontalDivider(color = scheme.onSurface.copy(alpha = 0.06f))
+                ToggleRow("Floating bubble", "Show draggable glass button inside selected apps", AppPrefs.floatingPillEnabled.value) { AppPrefs.setFloatingPillEnabled(it) }
+                HorizontalDivider(color = scheme.onSurface.copy(alpha = 0.06f))
+                Row(Modifier.fillMaxWidth().clickable {
+                    TranslateEngine.clearCache()
+                    Toast.makeText(ctx, "Translation cache cleared", Toast.LENGTH_SHORT).show()
+                }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Clear memory cache", style = MaterialTheme.typography.bodyLarge)
+                        Text("${TranslateEngine.cacheSize()} cached phrases", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    }
+                    Icon(Icons.Filled.DeleteOutline, null, tint = scheme.onSurfaceVariant)
+                }
+            }
+        }
+        item {
+            SettingsCard("Ad Unlock") {
+                val unlocked = AppPrefs.isTranslationUnlocked()
+                Text(
+                    if (unlocked) "Unlocked · ${AppPrefs.remainingUnlockMinutes()} min remaining · ${AppPrefs.totalAdsWatched.intValue} ads completed"
+                    else "Locked · Watch a short ad (${AppPrefs.adWatchSeconds.intValue}s) to unlock ${AppPrefs.unlockMinutes.intValue} min",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (unlocked) ACCENT_GREEN else scheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onOpenAdUnlock, shape = CircleShape, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(Lang.t("Watch ad to unlock"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            syncing = true
+                            val ok = BackendClient.syncAll(ctx)
+                            syncing = false
+                            syncMsg = if (ok) "Synced with backend" else "Backend offline — using saved schedule"
+                        }
+                    }, shape = CircleShape) {
+                        if (syncing) AyXlateLoadingIndicator(size = 18.dp) else Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(18.dp))
+                    }
+                }
+                if (syncMsg.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(syncMsg, style = MaterialTheme.typography.labelSmall, color = ACCENT_GREEN)
+                }
+            }
+        }
+        item {
+            SettingsCard("Appearance") {
+                ToggleRow("Dark OLED theme", "Pure black frame with rounded 40dp sheet", AppPrefs.darkMode.value) { AppPrefs.setDarkMode(it) }
+                Spacer(Modifier.height(8.dp))
+                Text("Palette", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AYX_TRANSLATE_PALETTES.forEach { pal ->
+                        val sel = AppPrefs.paletteId.value == pal.id
+                        Surface(
+                            onClick = { AppPrefs.setPalette(pal.id) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (sel) pal.primaryDark.copy(alpha = 0.22f) else scheme.surfaceContainerHigh,
+                            border = BorderStroke(if (sel) 1.8.dp else 0.8.dp, if (sel) pal.primaryDark else scheme.onSurface.copy(alpha = 0.1f)),
+                        ) {
+                            Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(Modifier.size(14.dp).clip(CircleShape).background(pal.primaryDark))
+                                Text(pal.name, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                ToggleRow("Loading shapes", "Expressive morphing polygon loaders", AppPrefs.loadingShapesOn.value) { AppPrefs.setLoadingShapesOn(it) }
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AyXlateLoadingShapes.names.forEachIndexed { idx, name ->
+                        val sel = AppPrefs.loadingShapeSet.intValue == idx
+                        Surface(
+                            onClick = { AppPrefs.setLoadingShapeSet(idx) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (sel) scheme.primary.copy(alpha = 0.18f) else scheme.surfaceContainerHigh,
+                        ) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                AyXlateLoadingIndicator(size = 24.dp, setOverride = idx, color = if (sel) scheme.primary else scheme.onSurface)
+                                Spacer(Modifier.height(4.dp))
+                                Text(name, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            SettingsCard("App Language") {
+                Row(Modifier.fillMaxWidth().clickable { onOpenLanguages() }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Language, null, tint = scheme.primary)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(Lang.currentName(), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text("${Lang.languages.size} languages supported", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    }
+                    Text("Change", color = scheme.primary, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        item {
+            SettingsCard("Updates") {
+                Text("Installed: AyXlate v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onOpenWhatsNew, shape = CircleShape, modifier = Modifier.weight(1f)) {
+                        Text("What's New")
+                    }
+                    OutlinedButton(onClick = {
+                        runCatching { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    }, shape = CircleShape, modifier = Modifier.weight(1f)) {
+                        Text(if (accOn) "Service ON" else "Enable")
+                    }
+                }
+            }
+        }
+        item {
+            SettingsCard("Privacy") {
+                Text(
+                    "AyXlate translates messages directly on your device using downloaded offline models. Accessibility access reads visible text only inside the apps you enable, ignores password fields, and never uploads chat history to any server.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(title: String, content: @Composable () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(Lang.t(title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(4.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(title: String, desc: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+// ── DIALOGS ──────────────────────────────────────────────────────────────────
+
+@Composable
+fun QuickTranslateDialog(onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var input by remember { mutableStateOf("") }
+    var output by remember { mutableStateOf("") }
+    var latency by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp).padding(horizontal = 18.dp),
+        ) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(Lang.t("Quick Translate"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { AppPrefs.swapLanguages() }) {
+                        Text("${TranslateEngine.labelFor(AppPrefs.myLang.value)} ⇄ ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)}")
+                    }
+                }
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = { Text("Type any sentence…") },
+                    minLines = 2,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    enabled = !busy && input.isNotBlank(),
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    onClick = {
+                        busy = true
+                        val t0 = System.currentTimeMillis()
+                        scope.launch {
+                            val res = TranslateEngine.translate(input, if (AppPrefs.autoDetectSource.value) "auto" else AppPrefs.myLang.value, AppPrefs.partnerLang.value)
+                            latency = "${System.currentTimeMillis() - t0}ms"
+                            output = res ?: "Could not translate — download language model first in Models tab."
+                            busy = false
+                        }
+                    },
+                ) {
+                    if (busy) AyXlateLoadingIndicator(size = 20.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    else Text(Lang.t("Translate"), fontWeight = FontWeight.Bold)
+                }
+                if (output.isNotBlank()) {
+                    Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(output, style = MaterialTheme.typography.bodyLarge)
+                            Text("Translated on-device in $latency", style = MaterialTheme.typography.labelSmall, color = ACCENT_GREEN)
+                        }
+                    }
+                }
+                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text(Lang.t("Done")) }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdUnlockDialog(onDismiss: () -> Unit) {
+    val totalSec = AppPrefs.adWatchSeconds.intValue.coerceIn(5, 120)
+    var left by remember { mutableIntStateOf(totalSec) }
+    var started by remember { mutableStateOf(false) }
+
+    LaunchedEffect(started) {
+        if (!started) return@LaunchedEffect
+        while (left > 0) {
+            delay(1000L)
+            left--
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp).padding(horizontal = 18.dp),
+        ) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(Lang.t("Ad Unlock"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "Watch a short sponsor session to unlock ${AppPrefs.unlockMinutes.intValue} minutes of instant offline translation.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (started) {
+                    Box(Modifier.fillMaxWidth().height(190.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xFF101319))) {
+                        AndroidView(
+                            factory = { c ->
+                                WebView(c).apply {
+                                    settings.javaScriptEnabled = true
+                                    webViewClient = WebViewClient()
+                                    loadUrl(AppPrefs.adUrl.value)
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                Button(
+                    enabled = !started || left == 0,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = if (left == 0) ACCENT_GREEN else MaterialTheme.colorScheme.primary, contentColor = Color(0xFF0A0D10)),
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    onClick = {
+                        if (!started) started = true
+                        else {
+                            AppPrefs.grantAdUnlock()
+                            onDismiss()
+                        }
+                    },
+                ) {
+                    Text(
+                        when {
+                            !started -> "Start (${totalSec}s)"
+                            left > 0 -> "Unlocking in ${left}s…"
+                            else -> "Claim ${AppPrefs.unlockMinutes.intValue} min Unlock"
+                        },
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
+        }
+    }
+}
+
+@Composable
+fun LanguagePickerDialog(onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth().widthIn(max = 400.dp).heightIn(max = 520.dp).padding(horizontal = 20.dp),
+        ) {
+            Column(Modifier.padding(18.dp)) {
+                Text(Lang.t("App Language"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f, fill = false)) {
+                    items(Lang.languages, key = { it.first }) { (code, name) ->
+                        val sel = Lang.code.value == code
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .background(if (sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent)
+                                .clickable { AppPrefs.setUiLang(code); onDismiss() }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(name, style = MaterialTheme.typography.bodyLarge, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
+                            if (sel) Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun WhatsNewDialog(release: RemoteRelease? = null, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
+    val version = release?.versionName ?: BuildConfig.VERSION_NAME
+    val hasNewer = release != null && release.versionCode > BuildConfig.VERSION_CODE
+    val items = remember(release) {
+        release?.highlights?.takeIf { it.isNotEmpty() } ?: listOf(
+            ReleaseHighlight("0.1s offline translation", "59 downloadable ML Kit language models with warm client pool.", "speed"),
+            ReleaseHighlight("Works on any selected app", "WhatsApp, WhatsApp Business, Telegram, Instagram & more.", "spark"),
+            ReleaseHighlight("Floating glass pill & reply bar", "Translate incoming chats and paste replies straight back.", "theme"),
+            ReleaseHighlight("18 app languages & Bento UI", "Exact Round-40 frame with morphing Expressive loading shapes.", "update"),
+            ReleaseHighlight("Privacy-first Accessibility", "Zero message uploads, ignores passwords, selected apps only.", "security"),
+        )
+    }
+
+    Dialog(onDismissRequest = { if (release?.forceUpdate != true || !hasNewer) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            shape = RoundedCornerShape(30.dp),
+            color = Color(0xFF141518),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp).padding(horizontal = 16.dp),
+        ) {
+            Column(Modifier.verticalScroll(rememberScrollState()).animateContentSize(spring(0.85f, 380f))) {
+                Box(
+                    Modifier.fillMaxWidth().padding(10.dp).height(160.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xFFC5C7CC)),
+                ) {
+                    Surface(shape = CircleShape, color = if (hasNewer) ACCENT_GREEN else Color(0xFF191B1F), modifier = Modifier.align(Alignment.TopStart).padding(12.dp)) {
+                        Text(if (hasNewer) "New build" else "Stable", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+                    }
+                    Box(Modifier.align(Alignment.Center)) {
+                        AyXlateHeroMorphEmblem(badgeSizeDp = 96, color = Color.White, fast = checking) {
+                            Icon(Icons.Filled.Translate, null, tint = Color(0xFF141518), modifier = Modifier.size(38.dp))
+                        }
+                    }
+                }
+                Column(Modifier.padding(horizontal = 22.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(if (hasNewer) "Update available" else "You're up to date", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("AyXlate v$version · by iMAYX", style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.68f))
+                    val vis = if (expanded) items else items.take(3)
+                    vis.forEachIndexed { i, h ->
+                        val shape = when (i % 3) { 0 -> BadgeShape.COOKIE_9; 1 -> BadgeShape.CLOVER_4; else -> BadgeShape.PENTAGON }
+                        val icon = when (h.icon) {
+                            "speed" -> Icons.Filled.Speed
+                            "security" -> Icons.Filled.Security
+                            "theme" -> Icons.Filled.Palette
+                            "update" -> Icons.Filled.SystemUpdate
+                            else -> Icons.Filled.AutoAwesome
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Box(Modifier.size(42.dp).clip(ayxBadgeShape(shape)).background(Color(0xFF3E4148)), contentAlignment = Alignment.Center) {
+                                Icon(icon, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(h.title, color = Color.White, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                if (expanded && h.desc.isNotBlank()) Text(h.desc, color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    if (items.size > 3) {
+                        Row(Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (expanded) "Show less" else "See all changes (${items.size})", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = Color.White)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            if (hasNewer && release != null) {
+                                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.apkUrl))) }
+                            } else onDismiss()
+                        },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF141518)),
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                    ) {
+                        Text(if (hasNewer) "Download update" else Lang.t("Done"), fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                checking = true
+                                val res = BackendClient.fetchRelease()
+                                delay(260L)
+                                checking = false
+                                Toast.makeText(ctx, if (res != null && res.versionCode > BuildConfig.VERSION_CODE) "Update v${res.versionName} available" else "You're up to date", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    ) {
+                        Text("Check again", color = Color.White.copy(alpha = 0.85f))
+                    }
+                }
+            }
+        }
+    }
+}

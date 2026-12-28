@@ -1,0 +1,328 @@
+package ayx.translate
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import ayx.translate.ui.AdUnlockDialog
+import ayx.translate.ui.AppsPickerScreen
+import ayx.translate.ui.AyXlateSplash
+import ayx.translate.ui.AyXlateTheme
+import ayx.translate.ui.HomeScreen
+import ayx.translate.ui.LanguagePickerDialog
+import ayx.translate.ui.ModelsScreen
+import ayx.translate.ui.QuickTranslateDialog
+import ayx.translate.ui.SettingsScreen
+import ayx.translate.ui.WhatsNewDialog
+
+class MainActivity : ComponentActivity() {
+    private val notifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private val openAdFromIntent = mutableStateOf(false)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        AppPrefs.init(applicationContext)
+        Lang.code.value = AppPrefs.uiLang.value
+        BackendClient.ensureChannel(applicationContext)
+        BackendClient.scheduleBackgroundSync(applicationContext)
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (intent?.getBooleanExtra("open_ad_unlock", false) == true) {
+            openAdFromIntent.value = true
+        }
+
+        setContent {
+            AyXlateTheme {
+                var showSplash by remember { mutableStateOf(true) }
+                Box(Modifier.fillMaxSize().background(Color(0xFF000000))) {
+                    AyXlateRootApp(openAdFromIntent)
+                    if (showSplash) {
+                        AyXlateSplash { showSplash = false }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra("open_ad_unlock", false)) {
+            openAdFromIntent.value = true
+        }
+    }
+}
+
+private data class NavTab(val id: Int, val label: String, val icon: ImageVector)
+
+@Composable
+private fun AyXlateRootApp(openAdFromIntent: androidx.compose.runtime.MutableState<Boolean>) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var tab by remember { mutableIntStateOf(0) }
+    var showAdUnlock by remember { mutableStateOf(false) }
+    var showQuickTest by remember { mutableStateOf(false) }
+    var showWhatsNew by remember { mutableStateOf(false) }
+    var showLangs by remember { mutableStateOf(false) }
+    val homeListState = remember { LazyListState() }
+
+    LaunchedEffect(Unit) {
+        TranslateEngine.refreshDownloadedModels()
+        BackendClient.syncAll(ctx)
+        val rel = BackendClient.latestRelease.value
+        if (rel != null && rel.versionCode > BuildConfig.VERSION_CODE && rel.versionCode > AppPrefs.lastSeenVersionCode.intValue) {
+            showWhatsNew = true
+        }
+    }
+    LaunchedEffect(openAdFromIntent.value) {
+        if (openAdFromIntent.value) {
+            showAdUnlock = true
+            openAdFromIntent.value = false
+        }
+    }
+
+    val tabs = listOf(
+        NavTab(0, "Home", Icons.Filled.Home),
+        NavTab(1, "Apps", Icons.Filled.Apps),
+        NavTab(2, "Models", Icons.Filled.Language),
+        NavTab(3, "Settings", Icons.Filled.Settings),
+    )
+
+    val title = when (tab) {
+        1 -> Lang.t("Apps")
+        2 -> Lang.t("Models")
+        3 -> Lang.t("Settings")
+        else -> "AyXlate"
+    }
+
+    // Exact Round-40 Frame: pure black top header frame above a 40.dp rounded content sheet.
+    Box(Modifier.fillMaxSize().background(Color(0xFF000000))) {
+        Column(Modifier.fillMaxSize()) {
+            // Solid-top centered pill header matching WhatsAyX Round-40 style
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF000000))
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    onClick = { showQuickTest = true },
+                    shape = CircleShape,
+                    color = Color(0xFF171A20),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Translate, "quick", tint = Color(0xFF25D366), modifier = Modifier.size(21.dp))
+                    }
+                }
+                Box(
+                    Modifier.weight(1f).padding(horizontal = 10.dp).height(44.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF14171D))
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedContent(
+                        targetState = title,
+                        transitionSpec = {
+                            (fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.94f)) togetherWith
+                                (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.96f)) using
+                                SizeTransform(clip = false)
+                        },
+                        label = "hdrTitle",
+                    ) { t ->
+                        Text(t, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Surface(
+                    onClick = {
+                        if (AppPrefs.isTranslationUnlocked()) {
+                            runCatching { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                        } else showAdUnlock = true
+                    },
+                    shape = CircleShape,
+                    color = Color(0xFF171A20),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.LockOpen, "unlock", tint = if (AppPrefs.isTranslationUnlocked()) Color.White else Color(0xFF25D366), modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+
+            // 40.dp Rounded Top-Corner Sheet Body
+            Surface(
+                shape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            ) {
+                AnimatedContent(
+                    targetState = tab,
+                    transitionSpec = {
+                        val dir = if (targetState >= initialState) 1 else -1
+                        val ease = CubicBezierEasing(0.20f, 0f, 0f, 1f)
+                        (slideInHorizontally(tween(240, easing = ease)) { (dir * it * 0.22f).toInt() } +
+                            fadeIn(tween(200, easing = ease))) togetherWith
+                            (slideOutHorizontally(tween(180, easing = ease)) { (-dir * it * 0.16f).toInt() } +
+                                fadeOut(tween(140, easing = ease))) using
+                            SizeTransform(clip = true)
+                    },
+                    label = "ayxlateTab",
+                ) { activeTab ->
+                    when (activeTab) {
+                        1 -> AppsPickerScreen()
+                        2 -> ModelsScreen()
+                        3 -> SettingsScreen(
+                            onOpenAdUnlock = { showAdUnlock = true },
+                            onOpenWhatsNew = { showWhatsNew = true },
+                            onOpenLanguages = { showLangs = true },
+                        )
+                        else -> HomeScreen(
+                            listState = homeListState,
+                            onOpenApps = { tab = 1 },
+                            onOpenModels = { tab = 2 },
+                            onOpenSettings = { tab = 3 },
+                            onOpenAdUnlock = { showAdUnlock = true },
+                            onOpenQuickTest = { showQuickTest = true },
+                            onOpenWhatsNew = { showWhatsNew = true },
+                            onOpenLanguages = { showLangs = true },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Floating rounded glass bottom navigation bar
+        Surface(
+            shape = CircleShape,
+            color = Color(0xE614171D),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 14.dp)
+                .fillMaxWidth()
+                .height(64.dp),
+        ) {
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                tabs.forEach { t ->
+                    val sel = tab == t.id
+                    val bg by animateDpAsState(if (sel) 50.dp else 44.dp, spring(0.8f, 400f), label = "navH")
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(bg)
+                            .clip(CircleShape)
+                            .background(if (sel) Color.White else Color.Transparent)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { tab = t.id },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(t.icon, t.label, tint = if (sel) Color(0xFF101318) else Color.White.copy(alpha = 0.72f), modifier = Modifier.size(20.dp))
+                            Text(
+                                Lang.t(t.label),
+                                color = if (sel) Color(0xFF101318) else Color.White.copy(alpha = 0.72f),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAdUnlock) AdUnlockDialog { showAdUnlock = false }
+    if (showQuickTest) QuickTranslateDialog { showQuickTest = false }
+    if (showLangs) LanguagePickerDialog { showLangs = false }
+    if (showWhatsNew) {
+        WhatsNewDialog(release = BackendClient.latestRelease.value) {
+            BackendClient.latestRelease.value?.let { AppPrefs.markReleaseSeen(it.versionCode) }
+            showWhatsNew = false
+        }
+    }
+}
