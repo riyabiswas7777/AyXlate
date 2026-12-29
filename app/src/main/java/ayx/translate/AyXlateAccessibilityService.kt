@@ -95,9 +95,6 @@ class AyXlateAccessibilityService : AccessibilityService() {
     private var scanJob: Job? = null
     private var pendingScanRunnable: Runnable? = null
     private var hidePillRunnable: Runnable? = null
-    private var verifyFgRunnable: Runnable? = null
-    private var pillGuardRunnable: Runnable? = null
-    private var pillHideStrikes = 0
     private var lastPillX = 0
     private var lastPillY = 0
     private var touchSlopPx = 0
@@ -130,103 +127,25 @@ class AyXlateAccessibilityService : AccessibilityService() {
         instance = this
         lastPillX = dp(10)
         lastPillY = dp(240)
-        verifyForegroundPillNow()
-    }
-
-    /**
-     * Reads the TRUE active foreground application window via AccessibilityWindowInfo
-     * (prevents stale rootInActiveWindow from keeping the pill on Home Launcher or unselected apps!).
-     */
-    private fun currentForegroundAppPkg(): String {
-        runCatching {
-            val list = windows
-            if (!list.isNullOrEmpty()) {
-                val appWin = list.firstOrNull {
-                    it.type == AccessibilityWindowInfo.TYPE_APPLICATION && (it.isActive || it.isFocused)
-                } ?: list.firstOrNull {
-                    it.type == AccessibilityWindowInfo.TYPE_APPLICATION
-                }
-                val p = appWin?.root?.packageName?.toString().orEmpty()
-                if (p.isNotBlank()) return p
-            }
-        }
-        return runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
-    }
-
-    private fun cancelVerifyFg() {
-        verifyFgRunnable?.let { mainHandler.removeCallbacks(it) }
-        verifyFgRunnable = null
-    }
-
-    private fun scheduleVerifyForeground(delayMs: Long = 160L) {
-        cancelVerifyFg()
-        val r = Runnable { verifyForegroundPillNow() }
-        verifyFgRunnable = r
-        mainHandler.postDelayed(r, delayMs)
-    }
-
-    private fun verifyForegroundPillNow() {
-        val fgPkg = currentForegroundAppPkg()
-        val allowed = fgPkg.isNotBlank() &&
-            fgPkg != packageName &&
-            AppPrefs.floatingPillEnabled.value &&
-            AppPrefs.isAppEnabled(fgPkg)
-        if (allowed) {
-            cancelRemovePill()
-            activePkg = fgPkg
+        val initPkg = runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
+        if (initPkg.isNotBlank() && initPkg != packageName && AppPrefs.floatingPillEnabled.value && AppPrefs.isAppEnabled(initPkg)) {
+            activePkg = initPkg
             ensurePillShown()
-        } else if (fgPkg.isNotBlank() && !isIgnoredPackage(fgPkg)) {
-            forceHideEverything()
         }
     }
 
-    private fun startPillGuard() {
-        if (pillGuardRunnable != null) return
-        pillHideStrikes = 0
-        val r = object : Runnable {
-            override fun run() {
-                if (pillViews.isEmpty()) {
-                    pillGuardRunnable = null
-                    pillHideStrikes = 0
-                    return
-                }
-                val fg = currentForegroundAppPkg()
-                val allowed = fg.isNotBlank() &&
-                    fg != packageName &&
-                    AppPrefs.floatingPillEnabled.value &&
-                    AppPrefs.isAppEnabled(fg)
-                if (allowed || fg.isBlank() || isIgnoredPackage(fg)) {
-                    pillHideStrikes = 0
-                } else {
-                    // 2-strike hysteresis prevents video/ad sub-windows inside Facebook from blinking the pill!
-                    pillHideStrikes++
-                    if (pillHideStrikes >= 2) {
-                        pillHideStrikes = 0
-                        forceHideEverything()
-                        return
-                    }
-                }
-                mainHandler.postDelayed(this, 650L)
-            }
-        }
-        pillGuardRunnable = r
-        mainHandler.postDelayed(r, 650L)
-    }
-
-    private fun stopPillGuard() {
-        pillGuardRunnable?.let { mainHandler.removeCallbacks(it) }
-        pillGuardRunnable = null
-        pillHideStrikes = 0
+    private fun isLauncherPackage(pkg: String): Boolean {
+        val l = pkg.lowercase()
+        return l.contains("launcher") || l.contains("trebuchet") || l.contains("home") && l.contains("android")
     }
 
     private fun forceHideEverything() {
-        stopPillGuard()
-        cancelVerifyFg()
         cancelRemovePill()
         hideReplySheet()
         clearLiveChips(immediate = true)
         liveOn = false
         lastChipSignature = ""
+        activePkg = ""
         scanJob?.cancel()
         pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
         removePill()
@@ -257,15 +176,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
-        if (pkg.isBlank()) return
-
-        if (isIgnoredPackage(pkg)) {
-            // When recents gesture / system overlay closes, re-verify true foreground app so pill hides on launcher!
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                scheduleVerifyForeground(180L)
-            }
-            return
-        }
+        // Ignore system UI, volume slider, keyboards, GMS, overlays — NEVER blink pill or reset liveOn!
+        if (isIgnoredPackage(pkg)) return
 
         if (pkg == packageName || !AppPrefs.floatingPillEnabled.value) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || !AppPrefs.floatingPillEnabled.value) {
@@ -275,23 +187,13 @@ class AyXlateAccessibilityService : AccessibilityService() {
         }
 
         if (!AppPrefs.isAppEnabled(pkg)) {
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                val fg = currentForegroundAppPkg()
-                val isLauncher = pkg.contains("launcher", true) || pkg.contains("trebuchet", true) || pkg.contains("nexuslauncher", true)
-                // Only tear down immediately for a confirmed fullscreen non-enabled app or launcher switch.
-                if (isLauncher || (event.isFullScreen && !AppPrefs.isAppEnabled(fg))) {
-                    forceHideEverything()
-                } else if (fg.isNotBlank() && !isIgnoredPackage(fg) && !AppPrefs.isAppEnabled(fg)) {
-                    scheduleVerifyForeground(320L)
-                }
+            // Only hide when the user actually switches to a FULLSCREEN non-enabled app or Home Launcher!
+            // Non-fullscreen popups, webviews, video ads or sub-windows inside Facebook are ignored.
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                (event.isFullScreen || isLauncherPackage(pkg))
+            ) {
+                forceHideEverything()
             }
-            return
-        }
-
-        // Strict guard: confirm the active top app really is enabled before showing pill
-        val realFg = currentForegroundAppPkg()
-        if (realFg.isNotBlank() && !isIgnoredPackage(realFg) && (realFg == packageName || !AppPrefs.isAppEnabled(realFg))) {
-            forceHideEverything()
             return
         }
 
@@ -303,20 +205,18 @@ class AyXlateAccessibilityService : AccessibilityService() {
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                // Smoothly fade chips out immediately during scroll, then re-scan quickly once scroll settles.
                 lastChipSignature = ""
                 fadeOutChips()
-                scheduleScan(150L)
+                scheduleScan(160L)
             }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
-                // Re-scan immediately after tapping tabs ("Reels", "Photos") or "See more".
                 lastChipSignature = ""
                 scheduleScan(160L)
             }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 lastChipSignature = ""
                 fadeOutChips()
-                scheduleScan(180L)
+                scheduleScan(200L)
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                 scheduleScan(360L)
@@ -378,33 +278,21 @@ class AyXlateAccessibilityService : AccessibilityService() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun ensurePillShown() {
-        // Strict allowlist check right before touching WindowManager (never show on unselected apps or launcher!).
-        val fgCheck = currentForegroundAppPkg()
-        if (fgCheck.isNotBlank() && !isIgnoredPackage(fgCheck) && (fgCheck == packageName || !AppPrefs.isAppEnabled(fgCheck))) {
-            forceHideEverything()
-            return
-        }
         if (!AppPrefs.floatingPillEnabled.value) {
             forceHideEverything()
             return
         }
         val existing = pillView
         if (existing != null) {
-            // Never discard a newly added pill while Android is still attaching it asynchronously
-            // (previously spawned 3+ orphaned ghost icons stacked in WindowManager!).
             val attaching = System.currentTimeMillis() - pillAddedAtMs < 1500L
             if (existing.isAttachedToWindow || attaching) {
                 existing.visibility = View.VISIBLE
-                if (existing.alpha < 0.9f && existing.isAttachedToWindow) {
-                    existing.animate().alpha(0.96f).setDuration(140L).start()
-                }
-                startPillGuard()
+                existing.alpha = 0.96f
                 return
             }
             removePill()
         }
         val w = wm ?: return
-        // Clean up any stray orphaned views just in case
         if (pillViews.isNotEmpty()) removePill()
         val sz = dp(50)
         val container = FrameLayout(this).apply {
@@ -502,7 +390,6 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val added = runCatching {
             w.addView(container, lp)
             pillViews.add(container)
-            startPillGuard()
             true
         }.getOrDefault(false)
         if (!added) {
@@ -515,7 +402,6 @@ class AyXlateAccessibilityService : AccessibilityService() {
     }
 
     private fun removePill() {
-        stopPillGuard()
         val toRemove = ArrayList<View>(pillViews)
         pillView?.let { if (!toRemove.contains(it)) toRemove.add(it) }
         for (v in toRemove) {
@@ -622,34 +508,32 @@ class AyXlateAccessibilityService : AccessibilityService() {
     )
 
     private val talkBackSkipPhrases = listOf(
-        "profile picture", "profile photo", "cover photo", "button",
-        "more for ", "more options", "comment on", "share post", "send in ",
-        "react to", "double tap", "go to profile", "view profile",
-        "new notification", "dropdown", "open menu", "active now",
-        "unread", "badge", "navigate up", "like button", "press and hold",
+        "profile picture", "profile photo", "cover photo",
+        "more for ", "more options", "comment on ", "share post",
+        "react to ", "double tap to", "go to profile", "view profile",
+        "open menu", "like button", "press and hold",
     )
 
     private val tabPosSuffixRe = Regex(""",\s*(tab\s+)?\d+\s+of\s+\d+.*$""", RegexOption.IGNORE_CASE)
     private val selectedSuffixRe = Regex(""",\s*(selected|not selected|new).*$""", RegexOption.IGNORE_CASE)
 
     /**
-     * Filters out screen-reader-only descriptions on icons/avatars/nav-bars (e.g.
-     * "Home, tab 1 of 5", "Like button", "Raju's profile picture", "More for Raju's post")
-     * while cleanly stripping positional suffixes off visible filter pills ("All, 1 of 4" -> "All").
+     * Filters out strictly TalkBack icon/avatar/nav-bar descriptions WITHOUT dropping real post text!
      */
     private fun cleanTalkBackDescription(desc: String, r: Rect): String? {
         val d = desc.trim()
         if (d.isEmpty()) return null
         val lower = d.lowercase()
         // Never chip top-bar nav icons that have no visible text
-        if (r.top < dp(122) && (lower.contains("tab ") || lower.contains(" of "))) return null
-        if (talkBackSkipPhrases.any { lower.contains(it) }) return null
+        if (r.top < dp(122) && lower.contains("tab ") && lower.contains(" of ")) return null
+        // Only reject short pure UI control labels (keep long real post sentences!)
+        if (d.length <= 48 && talkBackSkipPhrases.any { lower.contains(it) }) return null
+        if (d.length <= 36 && lower.endsWith(" button")) return null
         if (Regex("""^tab\s+\d+""", RegexOption.IGNORE_CASE).containsMatchIn(d)) return null
         val stripped = d
             .replace(tabPosSuffixRe, "")
             .replace(selectedSuffixRe, "")
             .trim()
-        // Skip empty or generic single-word action labels
         if (stripped.length <= 2 || stripped.lowercase() in uiNoiseDescriptions) return null
         return stripped
     }
@@ -706,13 +590,13 @@ class AyXlateAccessibilityService : AccessibilityService() {
             if (node.isVisibleToUser && !node.isPassword && !node.isEditable) {
                 node.getBoundsInScreen(rect)
                 val ownText = node.text?.takeIf { it.isNotBlank() }?.toString()?.trim().orEmpty()
-                val descText = if (ownText.isEmpty() && node.childCount <= 3) {
+                val descText = if (ownText.isEmpty() && node.childCount <= 6) {
                     val rawDesc = node.contentDescription?.takeIf { it.isNotBlank() }?.toString()?.trim().orEmpty()
                     cleanTalkBackDescription(rawDesc, rect).orEmpty()
                 } else ""
                 val raw = ownText.ifEmpty { descText }
                 if (raw.isNotEmpty() && !shouldSkipNodeText(raw)) {
-                    val tooTallContainer = ownText.isEmpty() && rect.height() > dp(110)
+                    val tooTallContainer = ownText.isEmpty() && rect.height() > dp(260)
                     if (!tooTallContainer &&
                         rect.width() >= dp(26) && rect.height() >= dp(14) &&
                         rect.top >= minY && rect.bottom <= maxY && rect.left >= 0 && rect.right <= screenW + dp(4) &&
@@ -826,11 +710,12 @@ class AyXlateAccessibilityService : AccessibilityService() {
             val availW = (screenW - (r.left - offX) - dp(6)).coerceAtLeast(dp(56))
             val targetW = (r.width() + padH * 2).coerceIn(dp(40), availW)
             val shortSingleLine = item.original.length <= 28 && r.height() <= dp(44)
-            val textSp = when {
+            val baseSp = when {
                 item.isLarge && item.original.length <= 26 -> 16.5f
                 shortSingleLine && r.width() <= dp(96) -> 12f
                 else -> 12f
             }
+            val textSp = (baseSp * AppPrefs.overlayTextScale.floatValue).coerceIn(8.5f, 30f)
             val chip = TextView(this).apply {
                 text = item.translated
                 setTextColor(Color.parseColor("#111318"))
@@ -973,7 +858,6 @@ class AyXlateAccessibilityService : AccessibilityService() {
     }
 
     private fun removeAllOverlays() {
-        cancelVerifyFg()
         cancelRemovePill()
         hideReplySheet()
         removeLiveCanvas()

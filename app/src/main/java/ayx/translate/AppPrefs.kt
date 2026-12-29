@@ -2,6 +2,7 @@ package ayx.translate
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -28,6 +29,7 @@ object AppPrefs {
     val autoDetectSource = mutableStateOf(true)
     val autoTranslate = mutableStateOf(true)
     val floatingPillEnabled = mutableStateOf(true)
+    val overlayTextScale = mutableFloatStateOf(1.0f) // 0.75f .. 1.80f adjustable live chip text size
     val darkMode = mutableStateOf(true)
     val paletteId = mutableStateOf("mono_oled")
     val loadingShapeSet = mutableIntStateOf(0)
@@ -79,6 +81,7 @@ object AppPrefs {
         autoDetectSource.value = p.getBoolean("autoDetectSource", true)
         autoTranslate.value = p.getBoolean("autoTranslate", true)
         floatingPillEnabled.value = p.getBoolean("floatingPillEnabled", true)
+        overlayTextScale.floatValue = p.getFloat("overlayTextScale", 1.0f).coerceIn(0.75f, 1.80f)
         darkMode.value = p.getBoolean("darkMode", true)
         paletteId.value = p.getString("paletteId", "mono_oled") ?: "mono_oled"
         loadingShapeSet.intValue = p.getInt("loadingShapeSet", 0)
@@ -157,6 +160,12 @@ object AppPrefs {
     fun setFloatingPillEnabled(v: Boolean) {
         floatingPillEnabled.value = v
         prefs?.edit()?.putBoolean("floatingPillEnabled", v)?.apply()
+    }
+
+    fun setOverlayTextScale(v: Float) {
+        val clamped = v.coerceIn(0.75f, 1.80f)
+        overlayTextScale.floatValue = clamped
+        prefs?.edit()?.putFloat("overlayTextScale", clamped)?.apply()
     }
 
     fun setDarkMode(v: Boolean) {

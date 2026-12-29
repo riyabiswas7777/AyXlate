@@ -87,6 +87,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -719,6 +720,34 @@ fun SettingsScreen(
                     ToggleRow("Auto-refresh on scroll", "Re-translates smoothly when scrolling stops", AppPrefs.autoTranslate.value) { AppPrefs.setAutoTranslate(it) }
                     HorizontalDivider(color = scheme.onSurface.copy(alpha = 0.06f))
                     ToggleRow("Floating bubble", "Steady pill in selected apps (tap = live translate, hold = reply)", AppPrefs.floatingPillEnabled.value) { AppPrefs.setFloatingPillEnabled(it) }
+                    HorizontalDivider(color = scheme.onSurface.copy(alpha = 0.06f))
+                    // Adjustable screen overlay text size with live white chip preview!
+                    val txtScale = AppPrefs.overlayTextScale.floatValue
+                    val pct = (txtScale * 100f).toInt()
+                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Screen text size", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                            Text("$pct%", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = ACCENT_GREEN)
+                        }
+                        Slider(
+                            value = txtScale,
+                            onValueChange = { AppPrefs.setOverlayTextScale(it) },
+                            valueRange = 0.75f..1.80f,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFFFCFCFE),
+                            border = BorderStroke(1.dp, Color(0x1F000000)),
+                        ) {
+                            Text(
+                                "Preview: नमस्ते दोस्त!",
+                                color = Color(0xFF111318),
+                                fontSize = androidx.compose.ui.unit.TextUnit(12f * txtScale, androidx.compose.ui.unit.TextUnitType.Sp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                     HorizontalDivider(color = scheme.onSurface.copy(alpha = 0.06f))
                     Row(Modifier.fillMaxWidth().clickable {
                         TranslateEngine.clearCache()
