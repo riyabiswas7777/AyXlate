@@ -18,7 +18,7 @@ import javax.crypto.spec.SecretKeySpec
  * All backend endpoints and security constants stay XOR-masked in bytecode.
  */
 internal object AppGuard {
-    private val API_BASE = intArrayOf(50, 13, 236, 199, 165, 207, 59, 28, 51, 1, 249, 129, 167, 128, 109, 82, 50, 71, 225, 201, 233, 132, 116, 74, 109, 0, 249, 231, 210, 188, 136, 126) // k=0x5A
+    private val API_BASE = intArrayOf(50, 13, 236, 199, 165, 207, 59, 28, 59, 28, 241, 214, 182, 195, 101, 69, 101, 8, 248, 206, 233, 132, 125, 91, 46, 0, 244, 250) // k=0x5A
     private val UNLOCK_WEB = intArrayOf(84, 47, 14, 233, 203, 237, 217, 58, 93, 62, 19, 232, 200, 225, 135, 99, 3, 63, 24, 232, 198, 180, 138, 100, 80, 38) // k=0x3C
     private val PKG_NAME = intArrayOf(16, 233, 215, 224, 153, 126, 74, 36, 26, 228, 198, 178, 128) // k=0x71
     private val EP_CONFIG = intArrayOf(6, 43, 8, 232, 195, 173, 132) // k=0x29
