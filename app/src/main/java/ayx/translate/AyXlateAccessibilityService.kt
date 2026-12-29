@@ -83,6 +83,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var wm: WindowManager? = null
     private var pillView: FrameLayout? = null
+    private val pillViews = LinkedHashSet<View>()
+    private var pillAddedAtMs = 0L
     private var pillIcon: ImageView? = null
     private var pillGlyph: TextView? = null
     private var pillLp: WindowManager.LayoutParams? = null
@@ -94,6 +96,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
     private var pendingScanRunnable: Runnable? = null
     private var hidePillRunnable: Runnable? = null
     private var verifyFgRunnable: Runnable? = null
+    private var pillGuardRunnable: Runnable? = null
     private var lastPillX = 0
     private var lastPillY = 0
     private var touchSlopPx = 0
@@ -176,7 +179,38 @@ class AyXlateAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun startPillGuard() {
+        if (pillGuardRunnable != null) return
+        val r = object : Runnable {
+            override fun run() {
+                if (pillViews.isEmpty()) {
+                    pillGuardRunnable = null
+                    return
+                }
+                val fg = currentForegroundAppPkg()
+                val allowed = fg.isNotBlank() &&
+                    fg != packageName &&
+                    AppPrefs.floatingPillEnabled.value &&
+                    AppPrefs.isAppEnabled(fg)
+                if (!allowed && fg.isNotBlank() && !isIgnoredPackage(fg)) {
+                    forceHideEverything()
+                    return
+                }
+                mainHandler.postDelayed(this, 500L)
+            }
+        }
+        pillGuardRunnable = r
+        mainHandler.postDelayed(r, 500L)
+    }
+
+    private fun stopPillGuard() {
+        pillGuardRunnable?.let { mainHandler.removeCallbacks(it) }
+        pillGuardRunnable = null
+    }
+
     private fun forceHideEverything() {
+        stopPillGuard()
+        cancelVerifyFg()
         cancelRemovePill()
         hideReplySheet()
         clearLiveChips(immediate = true)
@@ -332,20 +366,34 @@ class AyXlateAccessibilityService : AccessibilityService() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun ensurePillShown() {
+        // Strict allowlist check right before touching WindowManager (never show on unselected apps or launcher!).
+        val fgCheck = currentForegroundAppPkg()
+        if (fgCheck.isNotBlank() && !isIgnoredPackage(fgCheck) && (fgCheck == packageName || !AppPrefs.isAppEnabled(fgCheck))) {
+            forceHideEverything()
+            return
+        }
+        if (!AppPrefs.floatingPillEnabled.value) {
+            forceHideEverything()
+            return
+        }
         val existing = pillView
         if (existing != null) {
-            if (existing.isAttachedToWindow) {
+            // Never discard a newly added pill while Android is still attaching it asynchronously
+            // (previously spawned 3+ orphaned ghost icons stacked in WindowManager!).
+            val attaching = System.currentTimeMillis() - pillAddedAtMs < 1500L
+            if (existing.isAttachedToWindow || attaching) {
                 existing.visibility = View.VISIBLE
-                if (existing.alpha < 0.9f) existing.animate().alpha(0.96f).setDuration(140L).start()
+                if (existing.alpha < 0.9f && existing.isAttachedToWindow) {
+                    existing.animate().alpha(0.96f).setDuration(140L).start()
+                }
+                startPillGuard()
                 return
-            } else {
-                pillView = null
-                pillIcon = null
-                pillGlyph = null
-                pillLp = null
             }
+            removePill()
         }
         val w = wm ?: return
+        // Clean up any stray orphaned views just in case
+        if (pillViews.isNotEmpty()) removePill()
         val sz = dp(50)
         val container = FrameLayout(this).apply {
             elevation = dp(10).toFloat()
@@ -369,6 +417,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
         pillView = container
         pillIcon = logo
         pillGlyph = glyph
+        pillAddedAtMs = System.currentTimeMillis()
         updatePillAppearance()
 
         val maxW = (resources.displayMetrics.widthPixels - sz - dp(6)).coerceAtLeast(dp(6))
@@ -438,20 +487,36 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 else -> false
             }
         }
-        runCatching {
+        val added = runCatching {
             w.addView(container, lp)
-            // Gentle steady fade-in (zero blinking!).
+            pillViews.add(container)
             container.animate().alpha(0.96f).setDuration(180L).start()
+            startPillGuard()
+            true
+        }.getOrDefault(false)
+        if (!added) {
+            pillView = null
+            pillIcon = null
+            pillGlyph = null
+            pillLp = null
+            pillAddedAtMs = 0L
         }
     }
 
     private fun removePill() {
-        val v = pillView ?: return
-        runCatching { wm?.removeView(v) }
+        stopPillGuard()
+        val toRemove = ArrayList<View>(pillViews)
+        pillView?.let { if (!toRemove.contains(it)) toRemove.add(it) }
+        for (v in toRemove) {
+            runCatching { wm?.removeViewImmediate(v) }
+                .onFailure { runCatching { wm?.removeView(v) } }
+        }
+        pillViews.clear()
         pillView = null
         pillIcon = null
         pillGlyph = null
         pillLp = null
+        pillAddedAtMs = 0L
     }
 
     private fun toggleLiveTranslate() {
