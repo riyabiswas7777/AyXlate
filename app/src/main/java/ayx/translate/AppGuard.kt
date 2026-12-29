@@ -27,6 +27,7 @@ internal object AppGuard {
     private val EP_START = intArrayOf(48, 75, 51, 16, 244, 217, 178, 215, 100, 66, 52, 6, 231) // k=0x1F
     private val EP_VERIFY = intArrayOf(125, 4, 254, 195, 161, 142, 103, 4, 60, 12, 250, 206, 160, 156) // k=0x52
     private val EP_STATUS = intArrayOf(66, 249, 197, 166, 134, 107, 76, 105, 22, 240, 194, 182, 148, 115) // k=0x6D
+    private val EP_DEV_SYNC = intArrayOf(1, 41, 9, 253, 195, 170, 141, 40, 85, 60, 10, 224) // k=0x2E
     private val SCHEME = intArrayOf(52, 5, 247, 193, 166, 140, 117, 82, 94, 48, 14, 240, 218, 174, 156) // k=0x47
     private val SIGN_SEED = intArrayOf(96, 6, 46, 217, 226, 143, 180, 84, 116, 28, 88, 215, 224, 147, 164, 86, 103, 29, 42, 197, 198, 225, 239, 204, 41, 12) // k=0x33
 
@@ -47,6 +48,7 @@ internal object AppGuard {
     fun epStart(): String = d(EP_START, 0x1F)
     fun epVerify(): String = d(EP_VERIFY, 0x52)
     fun epStatus(): String = d(EP_STATUS, 0x6D)
+    fun epDevSync(): String = d(EP_DEV_SYNC, 0x2E)
     fun unlockScheme(): String = d(SCHEME, 0x47)
     fun signSeed(): String = d(SIGN_SEED, 0x33)
 

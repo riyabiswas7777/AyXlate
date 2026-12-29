@@ -153,9 +153,41 @@ object BackendClient {
             )
             if (newSync != oldSync) scheduleBackgroundSync(ctx, newSync, replace = true)
         }
+        val devOk = syncDeviceState(ctx)
         val rel = fetchRelease()
         val notifOk = syncNotifications(ctx)
-        cfg != null || rel != null || notifOk
+        cfg != null || devOk || rel != null || notifOk
+    }
+
+    /**
+     * Authoritative device-bound state sync (survives Clear Data & Uninstall/Reinstall!).
+     * Sends salted deviceHash (derived from ANDROID_ID) + install info so the server
+     * returns the true remaining unlockedUntilMs (or 0 if expired/trial already used).
+     */
+    suspend fun syncDeviceState(ctx: Context): Boolean = withContext(Dispatchers.IO) {
+        if (AppGuard.isProxyActive()) return@withContext false
+        val dev = AppGuard.deviceHash(ctx)
+        val ts = System.currentTimeMillis()
+        val firstInstall = runCatching {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).firstInstallTime
+        }.getOrDefault(ts)
+        val req = JSONObject().apply {
+            put("deviceHash", dev)
+            put("pkg", AppGuard.expectedPkg())
+            put("versionCode", BuildConfig.VERSION_CODE)
+            put("firstInstallTimeMs", firstInstall)
+            put("localUnlockedUntilMs", AppPrefs.unlockedUntilMs.longValue)
+            put("ts", ts)
+            put("sig", AppGuard.hmacSha256(AppGuard.signSeed(), "$dev|$ts|$firstInstall"))
+        }
+        val resp = httpPostJson(AppGuard.epDevSync(), req) ?: return@withContext false
+        if (resp.has("unlockedUntilMs")) {
+            val serverUntil = resp.optLong("unlockedUntilMs", 0L)
+            val forceLock = resp.optBoolean("forceLock", AppPrefs.backendForceLock.value)
+            AppPrefs.applyServerDeviceState(serverUntil, forceLock)
+            return@withContext true
+        }
+        false
     }
 
     suspend fun fetchRelease(): RemoteRelease? = withContext(Dispatchers.IO) {

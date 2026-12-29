@@ -963,6 +963,12 @@ fun AdUnlockDialog(onDismiss: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
 
+    LaunchedEffect(AppPrefs.unlockedUntilMs.longValue) {
+        if (AppPrefs.isTranslationUnlocked() && pendingSid.isNotBlank()) {
+            onDismiss()
+        }
+    }
+
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = RoundedCornerShape(30.dp),

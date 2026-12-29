@@ -97,6 +97,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
     private var hidePillRunnable: Runnable? = null
     private var verifyFgRunnable: Runnable? = null
     private var pillGuardRunnable: Runnable? = null
+    private var pillHideStrikes = 0
     private var lastPillX = 0
     private var lastPillY = 0
     private var touchSlopPx = 0
@@ -181,10 +182,12 @@ class AyXlateAccessibilityService : AccessibilityService() {
 
     private fun startPillGuard() {
         if (pillGuardRunnable != null) return
+        pillHideStrikes = 0
         val r = object : Runnable {
             override fun run() {
                 if (pillViews.isEmpty()) {
                     pillGuardRunnable = null
+                    pillHideStrikes = 0
                     return
                 }
                 val fg = currentForegroundAppPkg()
@@ -192,20 +195,28 @@ class AyXlateAccessibilityService : AccessibilityService() {
                     fg != packageName &&
                     AppPrefs.floatingPillEnabled.value &&
                     AppPrefs.isAppEnabled(fg)
-                if (!allowed && fg.isNotBlank() && !isIgnoredPackage(fg)) {
-                    forceHideEverything()
-                    return
+                if (allowed || fg.isBlank() || isIgnoredPackage(fg)) {
+                    pillHideStrikes = 0
+                } else {
+                    // 2-strike hysteresis prevents video/ad sub-windows inside Facebook from blinking the pill!
+                    pillHideStrikes++
+                    if (pillHideStrikes >= 2) {
+                        pillHideStrikes = 0
+                        forceHideEverything()
+                        return
+                    }
                 }
-                mainHandler.postDelayed(this, 500L)
+                mainHandler.postDelayed(this, 650L)
             }
         }
         pillGuardRunnable = r
-        mainHandler.postDelayed(r, 500L)
+        mainHandler.postDelayed(r, 650L)
     }
 
     private fun stopPillGuard() {
         pillGuardRunnable?.let { mainHandler.removeCallbacks(it) }
         pillGuardRunnable = null
+        pillHideStrikes = 0
     }
 
     private fun forceHideEverything() {
@@ -267,10 +278,11 @@ class AyXlateAccessibilityService : AccessibilityService() {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 val fg = currentForegroundAppPkg()
                 val isLauncher = pkg.contains("launcher", true) || pkg.contains("trebuchet", true) || pkg.contains("nexuslauncher", true)
-                if (event.isFullScreen || isLauncher || fg == pkg || !AppPrefs.isAppEnabled(fg)) {
+                // Only tear down immediately for a confirmed fullscreen non-enabled app or launcher switch.
+                if (isLauncher || (event.isFullScreen && !AppPrefs.isAppEnabled(fg))) {
                     forceHideEverything()
-                } else {
-                    scheduleVerifyForeground(160L)
+                } else if (fg.isNotBlank() && !isIgnoredPackage(fg) && !AppPrefs.isAppEnabled(fg)) {
+                    scheduleVerifyForeground(320L)
                 }
             }
             return
@@ -397,7 +409,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val sz = dp(50)
         val container = FrameLayout(this).apply {
             elevation = dp(10).toFloat()
-            alpha = 0f
+            alpha = 0.96f
             clipToOutline = true
         }
         val logo = ImageView(this).apply {
@@ -490,7 +502,6 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val added = runCatching {
             w.addView(container, lp)
             pillViews.add(container)
-            container.animate().alpha(0.96f).setDuration(180L).start()
             startPillGuard()
             true
         }.getOrDefault(false)

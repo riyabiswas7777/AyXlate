@@ -101,6 +101,7 @@ import ayx.translate.ui.WhatsNewDialog
 class MainActivity : ComponentActivity() {
     private val notifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private val openAdFromIntent = mutableStateOf(false)
+    private var lastDevSyncAtMs = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -136,12 +137,17 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         AppGuard.verify(applicationContext)
         val pendingSid = AppPrefs.pendingSessionId.value
-        if (pendingSid.isNotBlank()) {
-            lifecycleScope.launch {
+        val now = System.currentTimeMillis()
+        lifecycleScope.launch {
+            if (pendingSid.isNotBlank()) {
                 val res = BackendClient.verifyUnlockSession(applicationContext, pendingSid)
                 if (res.verified) {
                     Toast.makeText(applicationContext, res.message, Toast.LENGTH_LONG).show()
                 }
+            }
+            if (now - lastDevSyncAtMs >= 60_000L) {
+                lastDevSyncAtMs = now
+                BackendClient.syncDeviceState(applicationContext)
             }
         }
     }

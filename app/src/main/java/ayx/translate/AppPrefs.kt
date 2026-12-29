@@ -63,10 +63,12 @@ object AppPrefs {
                 runCatching { ctx.packageManager.getPackageInfo(pkg, 0) != null }.getOrDefault(false)
             }
             val seed = if (installed.isNotEmpty()) installed.toSet() else setOf("com.whatsapp", "com.whatsapp.w4b")
+            // NO free local trial on firstRun: prevents Clear Data / Uninstall-Reinstall abuse.
+            // Server (/device/sync) restores real remaining time or grants a one-time trial per deviceHash.
             p.edit()
                 .putBoolean("initialized", true)
                 .putStringSet("enabledApps", seed)
-                .putLong("unlockedUntilMs", System.currentTimeMillis() + 30L * 60L * 1000L) // 30-min welcome trial
+                .putLong("unlockedUntilMs", 0L)
                 .apply()
         }
 
@@ -262,6 +264,16 @@ object AppPrefs {
             ?.putInt("unlockMinutes", unlockMinutes.intValue)
             ?.putInt("syncIntervalMinutes", syncIntervalMinutes.intValue)
             ?.putLong("nextAdAfterMs", nextAdAtMs)
+            ?.putBoolean("backendForceLock", forceLock)
+            ?.apply()
+    }
+
+    fun applyServerDeviceState(serverUnlockedUntilMs: Long, forceLock: Boolean) {
+        // Server is the authoritative source of truth — survives Clear Data & Uninstall/Reinstall!
+        unlockedUntilMs.longValue = serverUnlockedUntilMs.coerceAtLeast(0L)
+        backendForceLock.value = forceLock
+        prefs?.edit()
+            ?.putLong("unlockedUntilMs", unlockedUntilMs.longValue)
             ?.putBoolean("backendForceLock", forceLock)
             ?.apply()
     }
