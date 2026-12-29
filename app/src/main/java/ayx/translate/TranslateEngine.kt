@@ -66,7 +66,8 @@ object TranslateEngine {
     }
 
     fun labelFor(code: String): String =
-        allModels.firstOrNull { it.code == code }?.displayName ?: code.uppercase()
+        if (code == "auto") "Any language"
+        else allModels.firstOrNull { it.code == code }?.displayName ?: code.uppercase()
 
     fun isNoiseText(raw: String): Boolean {
         val s = raw.trim()
@@ -96,9 +97,9 @@ object TranslateEngine {
     fun prewarmPairAsync(my: String, partner: String) {
         modelScope.launch {
             if (!modelsChecked) refreshDownloadedModels()
-            if (my.isNotBlank() && downloadedCodes[my] != true) downloadModel(my)
-            if (partner.isNotBlank() && downloadedCodes[partner] != true) downloadModel(partner)
-            if (my.isNotBlank() && partner.isNotBlank() && my != partner) {
+            if (my.isNotBlank() && my != "auto" && downloadedCodes[my] != true) downloadModel(my)
+            if (partner.isNotBlank() && partner != "auto" && downloadedCodes[partner] != true) downloadModel(partner)
+            if (my.isNotBlank() && my != "auto" && partner.isNotBlank() && partner != "auto" && my != partner) {
                 getOrCreateTranslator(my, partner)
                 getOrCreateTranslator(partner, my)
             }

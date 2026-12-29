@@ -256,8 +256,15 @@ fun HomeScreen(
     }
 
     val accOn = AyXlateAccessibilityService.isAccessibilityEnabled(ctx)
-    val unlocked = AppPrefs.isTranslationUnlocked()
-    val remMin = AppPrefs.remainingUnlockMinutes()
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val unlocked = !AppPrefs.adEnabled.value || (!AppPrefs.backendForceLock.value && nowMs < AppPrefs.unlockedUntilMs.longValue)
+    val liveClock = AppPrefs.formatLiveCountdown(nowMs)
     val appCount = AppPrefs.enabledApps.size
     val dlCount = TranslateEngine.downloadedCodes.size
     val scheme = MaterialTheme.colorScheme
@@ -304,8 +311,8 @@ fun HomeScreen(
                                 when {
                                     !accOn -> "Enable Accessibility to show floating pill in selected apps"
                                     !unlocked -> "Watch a quick ad to unlock instant translation"
-                                    AppPrefs.adEnabled.value -> "${AppPrefs.formatDuration(remMin)} left · ${TranslateEngine.labelFor(AppPrefs.myLang.value)} ⇄ ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)}"
-                                    else -> "Unlimited · ${TranslateEngine.labelFor(AppPrefs.myLang.value)} ⇄ ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)}"
+                                    AppPrefs.adEnabled.value -> "$liveClock left · ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)} → ${TranslateEngine.labelFor(AppPrefs.myLang.value)}"
+                                    else -> "Unlimited · ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)} → ${TranslateEngine.labelFor(AppPrefs.myLang.value)}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant,
@@ -382,7 +389,7 @@ fun HomeScreen(
                     AyXlateBentoCard(
                         icon = Icons.Filled.LockOpen,
                         title = "Ad Unlock",
-                        sub = if (unlocked) "${AppPrefs.formatDuration(remMin)} left" else "3-step unlock",
+                        sub = if (unlocked) (if (AppPrefs.adEnabled.value) "$liveClock left" else "Unlimited") else "3-step unlock",
                         badgeShape = BadgeShape.COOKIE_6,
                         tone = 2,
                         spin = spin,
@@ -566,8 +573,14 @@ fun ModelsScreen() {
                     }
                 }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                    Text("Partner Language", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Source Language", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(TranslateEngine.labelFor(AppPrefs.partnerLang.value), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (AppPrefs.partnerLang.value == "auto") "Global auto" else "Tap to set Any",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ACCENT_GREEN,
+                        modifier = Modifier.clickable { AppPrefs.setPartnerLang("auto") },
+                    )
                 }
             }
         }
@@ -679,7 +692,15 @@ fun SettingsScreen(
     var syncing by remember { mutableStateOf(false) }
     var expandedCard by remember { mutableStateOf<String?>(null) }
     val accOn = AyXlateAccessibilityService.isAccessibilityEnabled(ctx)
-    val unlocked = AppPrefs.isTranslationUnlocked()
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val unlocked = !AppPrefs.adEnabled.value || (!AppPrefs.backendForceLock.value && nowMs < AppPrefs.unlockedUntilMs.longValue)
+    val liveClock = AppPrefs.formatLiveCountdown(nowMs)
 
     // Expressive Bento Cards Settings matching Home style (alternating monochrome tones + smooth expand)!
     LazyColumn(
@@ -812,7 +833,7 @@ fun SettingsScreen(
                 AyXlateBentoCard(
                     icon = Icons.Filled.LockOpen,
                     title = "Ad Unlock",
-                    sub = if (unlocked) "${AppPrefs.formatDuration(AppPrefs.remainingUnlockMinutes())} left" else "3-step browser unlock",
+                    sub = if (unlocked) (if (AppPrefs.adEnabled.value) "$liveClock left" else "Unlimited") else "3-step browser unlock",
                     badgeShape = BadgeShape.COOKIE_6,
                     tone = 0,
                     spin = spin,
@@ -991,6 +1012,15 @@ fun AdUnlockDialog(onDismiss: () -> Unit) {
     val pendingSid = AppPrefs.pendingSessionId.value
     var busy by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val activeNow = !AppPrefs.adEnabled.value || (!AppPrefs.backendForceLock.value && nowMs < AppPrefs.unlockedUntilMs.longValue)
+    val liveClock = AppPrefs.formatLiveCountdown(nowMs)
 
     LaunchedEffect(AppPrefs.unlockedUntilMs.longValue) {
         if (AppPrefs.isTranslationUnlocked() && pendingSid.isNotBlank()) {
@@ -1009,6 +1039,17 @@ fun AdUnlockDialog(onDismiss: () -> Unit) {
                     Icon(Icons.Filled.LockOpen, null, tint = ACCENT_GREEN, modifier = Modifier.size(30.dp))
                 }
                 Text(Lang.t("Ad Unlock"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                if (activeNow && AppPrefs.adEnabled.value) {
+                    Surface(shape = CircleShape, color = ACCENT_GREEN.copy(alpha = 0.16f)) {
+                        Text(
+                            "Live timer: $liveClock left",
+                            color = ACCENT_GREEN,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,

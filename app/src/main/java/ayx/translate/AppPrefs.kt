@@ -25,7 +25,7 @@ object AppPrefs {
 
     val enabledApps = mutableStateListOf<String>()
     val myLang = mutableStateOf("en")
-    val partnerLang = mutableStateOf("es")
+    val partnerLang = mutableStateOf("auto") // "auto" = translate ANY global language into myLang!
     val autoDetectSource = mutableStateOf(true)
     val autoTranslate = mutableStateOf(true)
     val floatingPillEnabled = mutableStateOf(true)
@@ -77,7 +77,15 @@ object AppPrefs {
         enabledApps.clear()
         enabledApps.addAll(p.getStringSet("enabledApps", emptySet()).orEmpty().sorted())
         myLang.value = p.getString("myLang", "en") ?: "en"
-        partnerLang.value = p.getString("partnerLang", "es") ?: "es"
+        val savedPartner = p.getString("partnerLang", "auto") ?: "auto"
+        // One-time migration off old accidental Spanish default to global "auto" (Any language -> myLang).
+        if (p.getInt("partnerAutoMigratedV1", 0) == 0) {
+            val migrated = if (savedPartner == "es" && detectDefaultUiLang() != "es") "auto" else savedPartner
+            partnerLang.value = migrated
+            p.edit().putString("partnerLang", migrated).putInt("partnerAutoMigratedV1", 1).apply()
+        } else {
+            partnerLang.value = savedPartner
+        }
         autoDetectSource.value = p.getBoolean("autoDetectSource", true)
         autoTranslate.value = p.getBoolean("autoTranslate", true)
         floatingPillEnabled.value = p.getBoolean("floatingPillEnabled", true)
@@ -143,6 +151,7 @@ object AppPrefs {
     fun swapLanguages() {
         val a = myLang.value
         val b = partnerLang.value
+        if (a == "auto" || b == "auto") return
         setMyLang(b)
         setPartnerLang(a)
     }
@@ -204,6 +213,17 @@ object AppPrefs {
         val diff = unlockedUntilMs.longValue - System.currentTimeMillis()
         if (diff <= 0L) return 0
         return ((diff + 59_999L) / 60_000L).toInt()
+    }
+
+    /** Real-time live countdown clock ("HH:MM:SS" or "MM:SS") updated every second in UI. */
+    fun formatLiveCountdown(nowMs: Long = System.currentTimeMillis()): String {
+        val diff = (unlockedUntilMs.longValue - nowMs).coerceAtLeast(0L)
+        if (diff <= 0L) return "00:00"
+        val totalSec = (diff + 999L) / 1000L
+        val h = totalSec / 3600L
+        val m = (totalSec % 3600L) / 60L
+        val s = totalSec % 60L
+        return if (h > 0L) "%02d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
     }
 
     fun setPendingSession(sid: String) {

@@ -481,6 +481,17 @@ class AyXlateAccessibilityService : AccessibilityService() {
         runCatching {
             w.addView(canvas, lp)
             liveCanvas = canvas
+            // Keep the draggable floating pill ABOVE liveCanvas so chips never cover the ON button!
+            val pv = pillView
+            val plp = pillLp
+            if (pv != null && plp != null) {
+                runCatching { w.removeViewImmediate(pv) }
+                runCatching {
+                    w.addView(pv, plp)
+                    pillViews.clear()
+                    pillViews.add(pv)
+                }
+            }
         }
     }
 
@@ -529,15 +540,20 @@ class AyXlateAccessibilityService : AccessibilityService() {
     private val talkBackSkipPhrases = listOf(
         "profile picture", "profile photo", "cover photo",
         "more for ", "more options", "comment on ", "share post",
-        "react to ", "double tap to", "go to profile", "view profile",
-        "open menu", "like button", "press and hold",
+        "react to ", "double tap", "double-tap", "press and hold",
+        "to react", "to activate", "reply to ", "go to profile", "view profile",
+        "open menu", "like button", "share button", "reply button", "comment button",
+        "send button", "close button", "more button", ", button", " button.", " button,",
+        "sticker,", "avatar is ", "unseen story", "'s story",
+        "mute audio", "unmute", "send a gift", "shared with:",
     )
 
     private val tabPosSuffixRe = Regex(""",\s*(tab\s+)?\d+\s+of\s+\d+.*$""", RegexOption.IGNORE_CASE)
     private val selectedSuffixRe = Regex(""",\s*(selected|not selected|new).*$""", RegexOption.IGNORE_CASE)
 
     /**
-     * Filters out strictly TalkBack icon/avatar/nav-bar descriptions WITHOUT dropping real post text!
+     * Strictly rejects screen-reader-only descriptions on buttons, stickers, avatars, stories & nav tabs
+     * REGARDLESS of length (while keeping all real post/comment text untouched!).
      */
     private fun cleanTalkBackDescription(desc: String, r: Rect): String? {
         val d = desc.trim()
@@ -545,9 +561,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val lower = d.lowercase()
         // Never chip top-bar nav icons that have no visible text
         if (r.top < dp(122) && lower.contains("tab ") && lower.contains(" of ")) return null
-        // Only reject short pure UI control labels (keep long real post sentences!)
-        if (d.length <= 48 && talkBackSkipPhrases.any { lower.contains(it) }) return null
-        if (d.length <= 36 && lower.endsWith(" button")) return null
+        if (talkBackSkipPhrases.any { lower.contains(it) }) return null
+        if (lower.endsWith(" button") || (lower.startsWith("open ") && lower.contains("story"))) return null
         if (Regex("""^tab\s+\d+""", RegexOption.IGNORE_CASE).containsMatchIn(d)) return null
         val stripped = d
             .replace(tabPosSuffixRe, "")
@@ -683,15 +698,25 @@ class AyXlateAccessibilityService : AccessibilityService() {
                     chunk.map { blk ->
                         async {
                             withTimeoutOrNull(1800L) {
-                                val detected = if (auto) {
+                                val detected = if (auto || partner == "auto") {
                                     TranslateEngine.detectLanguage(blk.original) ?: TranslateEngine.inferScriptLang(blk.original)
                                 } else null
-                                val target = when {
-                                    detected != null && detected != my -> my
-                                    detected != null && detected == my && partner != my -> partner
-                                    else -> my
+                                // Global mode ("auto"): translate ANY detected foreign language directly into myLang!
+                                // Explicit pair (e.g. EN <-> HI): translate both ways.
+                                val target: String
+                                val src: String
+                                if (partner == "auto") {
+                                    if (detected == null || detected == my) return@withTimeoutOrNull null
+                                    src = detected
+                                    target = my
+                                } else {
+                                    target = when {
+                                        detected != null && detected != my -> my
+                                        detected != null && detected == my && partner != my -> partner
+                                        else -> my
+                                    }
+                                    src = detected ?: partner
                                 }
-                                val src = detected ?: partner
                                 if (src == target) return@withTimeoutOrNull null
                                 val out = TranslateEngine.translate(blk.original, src, target)?.trim().orEmpty()
                                 if (out.isEmpty() || out.equals(blk.original, ignoreCase = true)) null
@@ -722,21 +747,24 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val offX = loc[0]
         val offY = loc[1]
         val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
 
         canvas.animate().cancel()
         canvas.removeAllViews()
         if (animateFade) canvas.alpha = 0f else canvas.alpha = 1f
 
-        for (item in items) {
+        val sorted = items.sortedWith(compareBy({ it.rect.top }, { it.rect.left }))
+        val placedRects = ArrayList<Rect>(sorted.size)
+        val gapH = dp(4)
+        val gapV = dp(3)
+
+        for (item in sorted) {
             val r = item.rect
             val padH = dp(7)
             val padV = dp(2)
             val maxRowW = (screenW - dp(8)).coerceAtLeast(dp(64))
             val shortSingle = item.translated.length <= 26 && r.height() <= dp(46) && !item.translated.contains('\n')
-            val baseSp = when {
-                item.isLarge && item.original.length <= 26 -> 16.5f
-                else -> 12f
-            }
+            val baseSp = if (item.isLarge && item.original.length <= 26) 16.5f else 12f
             val textSp = (baseSp * AppPrefs.overlayTextScale.floatValue).coerceIn(8.5f, 30f)
             val chip = TextView(this).apply {
                 text = item.translated
@@ -753,11 +781,9 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 ellipsize = TextUtils.TruncateAt.END
                 elevation = dp(2).toFloat()
             }
-            // Measure actual translated word width so short pills ("Todos", "Carretes", "Ver todo", "Codificación")
-            // never break mid-word, and narrow text in wide rows ("Soltero") stays tight instead of full-width!
             val measuredW = (chip.paint.measureText(item.translated).toInt() + padH * 2 + dp(6))
             val targetW: Int
-            val leftPx: Int
+            var leftPx: Int
             if (shortSingle) {
                 targetW = measuredW.coerceIn(dp(38), maxRowW)
                 chip.maxLines = 1
@@ -774,12 +800,34 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 chip.gravity = Gravity.CENTER_VERTICAL or Gravity.START
                 leftPx = (r.left - offX - padH / 2).coerceIn(dp(4), (screenW - targetW - dp(4)).coerceAtLeast(dp(4)))
             }
+            var topPx = (r.top - offY - padV).coerceAtLeast(dp(2))
+
+            // Measure exact rendered chip height for 2D collision avoidance!
+            chip.measure(
+                View.MeasureSpec.makeMeasureSpec(targetW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            )
+            val estH = chip.measuredHeight.coerceAtLeast(dp(22))
+
+            // Shift side-by-side first (if space on right), otherwise nudge cleanly down — ZERO stacked overlaps!
+            for (pass in 0 until 8) {
+                val cur = Rect(leftPx, topPx, leftPx + targetW, topPx + estH)
+                val hit = placedRects.firstOrNull { Rect.intersects(it, cur) } ?: break
+                val tryRight = hit.right + gapH
+                if (tryRight + targetW <= screenW - dp(4)) {
+                    leftPx = tryRight
+                } else {
+                    topPx = (hit.bottom + gapV).coerceAtMost((screenH - estH - dp(2)).coerceAtLeast(dp(2)))
+                }
+            }
+            placedRects.add(Rect(leftPx, topPx, leftPx + targetW, topPx + estH))
+
             val lp = FrameLayout.LayoutParams(
                 targetW,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
                 leftMargin = leftPx
-                topMargin = (r.top - offY - padV).coerceAtLeast(dp(2))
+                topMargin = topPx
             }
             canvas.addView(chip, lp)
         }
