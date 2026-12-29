@@ -595,17 +595,16 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val dm = resources.displayMetrics
         val screenW = dm.widthPixels
         val screenH = dm.heightPixels
-        val minY = dp(24)
-        val maxY = screenH - dp(12)
+        val minY = dp(4)
+        val maxY = screenH
 
         val rawBlocks = ArrayList<TextBlock>()
         val seenKey = HashSet<String>()
         val rect = Rect()
-        var visited = 0
 
-        fun walk(node: AccessibilityNodeInfo?) {
-            if (node == null || visited >= 2600 || rawBlocks.size >= 220) return
-            visited++
+        // Unlimited visible-screen traversal (no node/block count caps — depth guard only prevents infinite cycles).
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 80) return
             if (node.isVisibleToUser && !node.isPassword && !node.isEditable) {
                 node.getBoundsInScreen(rect)
                 val ownText = node.text?.takeIf { it.isNotBlank() }?.toString()?.trim().orEmpty()
@@ -615,10 +614,10 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 } else ""
                 val raw = ownText.ifEmpty { descText }
                 if (raw.isNotEmpty() && !shouldSkipNodeText(raw)) {
-                    val tooTallContainer = ownText.isEmpty() && rect.height() > dp(260)
+                    val tooTallContainer = ownText.isEmpty() && rect.height() > dp(320)
                     if (!tooTallContainer &&
-                        rect.width() >= dp(24) && rect.height() >= dp(12) &&
-                        rect.top >= minY && rect.bottom <= maxY && rect.left >= 0 && rect.right <= screenW + dp(8) &&
+                        rect.width() >= dp(18) && rect.height() >= dp(10) &&
+                        rect.bottom > minY && rect.top < maxY && rect.right > 0 && rect.left < screenW &&
                         !isCenteredProfileHeading(raw, rect, screenW)
                     ) {
                         val key = "${rect.top / 16}|${rect.left / 24}|$raw"
@@ -638,22 +637,19 @@ class AyXlateAccessibilityService : AccessibilityService() {
             val count = node.childCount
             for (i in 0 until count) {
                 val child = node.getChild(i) ?: continue
-                walk(child)
+                walk(child, depth + 1)
             }
         }
-        walk(root)
+        walk(root, 0)
 
-        // Priority: prefer COMPLETE single-line/short ownText nodes (e.g. "Born March 2, 2003",
-        // "Lives in Yamunanagar", "Enjoys Coding") over partial child fragments ("March 2, 2003",
-        // "Coding"), while still preferring tight leaf nodes over giant description-only containers.
-        val blocks = ArrayList<TextBlock>(96)
+        // Unlimited blocks: keep every unique visible line (only deduplicate overlapping parent/fragment rects).
+        val blocks = ArrayList<TextBlock>(rawBlocks.size)
         val prioritized = rawBlocks.sortedWith(
             compareByDescending<TextBlock> { it.hasOwnText && it.rect.height() <= dp(56) }
                 .thenByDescending { if (it.hasOwnText && it.rect.height() <= dp(56)) it.original.length else 0 }
                 .thenBy { it.rect.width().toLong() * it.rect.height().toLong() },
         )
         for (candidate in prioritized) {
-            if (blocks.size >= 96) break
             val collides = blocks.any { existing -> overlapRatio(existing.rect, candidate.rect) > 0.70f }
             if (!collides) blocks.add(candidate)
         }
