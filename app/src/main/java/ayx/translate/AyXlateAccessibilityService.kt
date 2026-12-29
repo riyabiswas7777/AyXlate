@@ -132,6 +132,9 @@ class AyXlateAccessibilityService : AccessibilityService() {
             activePkg = initPkg
             ensurePillShown()
         }
+        // Immediately load downloaded model status & warm translator pool in background
+        // (prevents false "model missing" loops after service restarts!).
+        TranslateEngine.prewarmPairAsync(AppPrefs.myLang.value, AppPrefs.partnerLang.value)
     }
 
     private fun isLauncherPackage(pkg: String): Boolean {
@@ -176,19 +179,28 @@ class AyXlateAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
-        // Ignore system UI, volume slider, keyboards, GMS, overlays — NEVER blink pill or reset liveOn!
-        if (isIgnoredPackage(pkg)) return
+        val cls = event.className?.toString().orEmpty()
+        // CRITICAL: Never let Toasts (including our OWN app's Toast!) kill the pill or reset liveOn!
+        if (cls.contains("Toast", ignoreCase = true) || isIgnoredPackage(pkg)) return
 
-        if (pkg == packageName || !AppPrefs.floatingPillEnabled.value) {
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || !AppPrefs.floatingPillEnabled.value) {
+        if (pkg == packageName) {
+            // Only hide when the user genuinely returns to Screen Translate's fullscreen MainActivity!
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                event.isFullScreen &&
+                cls.contains("MainActivity", ignoreCase = true)
+            ) {
                 forceHideEverything()
             }
             return
         }
 
+        if (!AppPrefs.floatingPillEnabled.value) {
+            forceHideEverything()
+            return
+        }
+
         if (!AppPrefs.isAppEnabled(pkg)) {
-            // Only hide when the user actually switches to a FULLSCREEN non-enabled app or Home Launcher!
-            // Non-fullscreen popups, webviews, video ads or sub-windows inside Facebook are ignored.
+            // Only hide when switching to a FULLSCREEN non-enabled app or Home Launcher!
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
                 (event.isFullScreen || isLauncherPackage(pkg))
             ) {
@@ -214,12 +226,17 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 scheduleScan(160L)
             }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                lastChipSignature = ""
-                fadeOutChips()
-                scheduleScan(200L)
+                if (event.isFullScreen) {
+                    lastChipSignature = ""
+                    fadeOutChips()
+                    scheduleScan(200L)
+                }
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                scheduleScan(360L)
+                // Never cancel an in-flight translation wave on Facebook's animated content ticks!
+                if (scanJob?.isActive != true) {
+                    scheduleScan(400L)
+                }
             }
         }
     }
@@ -640,11 +657,12 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val my = AppPrefs.myLang.value
         val partner = AppPrefs.partnerLang.value
         val auto = AppPrefs.autoDetectSource.value
+        // Prewarm in background without firing a Toast from AccessibilityService!
         if (!notifiedDownloadingModel &&
             (TranslateEngine.downloadedCodes[my] != true || TranslateEngine.downloadedCodes[partner] != true)
         ) {
             notifiedDownloadingModel = true
-            Toast.makeText(this, "Preparing offline language model…", Toast.LENGTH_SHORT).show()
+            TranslateEngine.prewarmPairAsync(my, partner)
         }
 
         scanJob?.cancel()
