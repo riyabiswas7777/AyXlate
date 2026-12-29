@@ -43,6 +43,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 
 /**
@@ -76,6 +77,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val original: String,
         val rect: Rect,
         val isLarge: Boolean,
+        val hasOwnText: Boolean = true,
         val translated: String = "",
     )
 
@@ -593,8 +595,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val dm = resources.displayMetrics
         val screenW = dm.widthPixels
         val screenH = dm.heightPixels
-        val minY = dp(40)
-        val maxY = screenH - dp(16)
+        val minY = dp(24)
+        val maxY = screenH - dp(12)
 
         val rawBlocks = ArrayList<TextBlock>()
         val seenKey = HashSet<String>()
@@ -602,7 +604,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
         var visited = 0
 
         fun walk(node: AccessibilityNodeInfo?) {
-            if (node == null || visited >= 1400 || rawBlocks.size >= 140) return
+            if (node == null || visited >= 2600 || rawBlocks.size >= 220) return
             visited++
             if (node.isVisibleToUser && !node.isPassword && !node.isEditable) {
                 node.getBoundsInScreen(rect)
@@ -615,8 +617,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 if (raw.isNotEmpty() && !shouldSkipNodeText(raw)) {
                     val tooTallContainer = ownText.isEmpty() && rect.height() > dp(260)
                     if (!tooTallContainer &&
-                        rect.width() >= dp(26) && rect.height() >= dp(14) &&
-                        rect.top >= minY && rect.bottom <= maxY && rect.left >= 0 && rect.right <= screenW + dp(4) &&
+                        rect.width() >= dp(24) && rect.height() >= dp(12) &&
+                        rect.top >= minY && rect.bottom <= maxY && rect.left >= 0 && rect.right <= screenW + dp(8) &&
                         !isCenteredProfileHeading(raw, rect, screenW)
                     ) {
                         val key = "${rect.top / 16}|${rect.left / 24}|$raw"
@@ -626,6 +628,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
                                     original = raw,
                                     rect = Rect(rect),
                                     isLarge = rect.height() >= dp(30),
+                                    hasOwnText = ownText.isNotEmpty(),
                                 ),
                             )
                         }
@@ -640,11 +643,18 @@ class AyXlateAccessibilityService : AccessibilityService() {
         }
         walk(root)
 
-        // Prefer tighter leaf text rects over wide parent containers when rectangles overlap.
-        val blocks = ArrayList<TextBlock>(64)
-        for (candidate in rawBlocks.sortedBy { it.rect.width().toLong() * it.rect.height().toLong() }) {
-            if (blocks.size >= 64) break
-            val collides = blocks.any { existing -> overlapRatio(existing.rect, candidate.rect) > 0.55f }
+        // Priority: prefer COMPLETE single-line/short ownText nodes (e.g. "Born March 2, 2003",
+        // "Lives in Yamunanagar", "Enjoys Coding") over partial child fragments ("March 2, 2003",
+        // "Coding"), while still preferring tight leaf nodes over giant description-only containers.
+        val blocks = ArrayList<TextBlock>(96)
+        val prioritized = rawBlocks.sortedWith(
+            compareByDescending<TextBlock> { it.hasOwnText && it.rect.height() <= dp(56) }
+                .thenByDescending { if (it.hasOwnText && it.rect.height() <= dp(56)) it.original.length else 0 }
+                .thenBy { it.rect.width().toLong() * it.rect.height().toLong() },
+        )
+        for (candidate in prioritized) {
+            if (blocks.size >= 96) break
+            val collides = blocks.any { existing -> overlapRatio(existing.rect, candidate.rect) > 0.70f }
             if (!collides) blocks.add(candidate)
         }
 
@@ -657,7 +667,6 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val my = AppPrefs.myLang.value
         val partner = AppPrefs.partnerLang.value
         val auto = AppPrefs.autoDetectSource.value
-        // Prewarm in background without firing a Toast from AccessibilityService!
         if (!notifiedDownloadingModel &&
             (TranslateEngine.downloadedCodes[my] != true || TranslateEngine.downloadedCodes[partner] != true)
         ) {
@@ -667,10 +676,9 @@ class AyXlateAccessibilityService : AccessibilityService() {
 
         scanJob?.cancel()
         scanJob = scope.launch {
-            // Order top-to-bottom so visible upper text renders first in ~120ms (progressive wave rendering!).
             val ordered = blocks.sortedWith(compareBy({ it.rect.top }, { it.rect.left }))
             val accumulated = ArrayList<TextBlock>(ordered.size)
-            val chunks = ordered.chunked(10)
+            val chunks = ordered.chunked(16)
             var firstWave = true
 
             for (chunk in chunks) {
@@ -678,19 +686,21 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 val wave = withContext(Dispatchers.Default) {
                     chunk.map { blk ->
                         async {
-                            val detected = if (auto) {
-                                TranslateEngine.detectLanguage(blk.original) ?: TranslateEngine.inferScriptLang(blk.original)
-                            } else null
-                            val target = when {
-                                detected != null && detected != my -> my
-                                detected != null && detected == my && partner != my -> partner
-                                else -> my
+                            withTimeoutOrNull(1800L) {
+                                val detected = if (auto) {
+                                    TranslateEngine.detectLanguage(blk.original) ?: TranslateEngine.inferScriptLang(blk.original)
+                                } else null
+                                val target = when {
+                                    detected != null && detected != my -> my
+                                    detected != null && detected == my && partner != my -> partner
+                                    else -> my
+                                }
+                                val src = detected ?: partner
+                                if (src == target) return@withTimeoutOrNull null
+                                val out = TranslateEngine.translate(blk.original, src, target)?.trim().orEmpty()
+                                if (out.isEmpty() || out.equals(blk.original, ignoreCase = true)) null
+                                else blk.copy(translated = out)
                             }
-                            val src = detected ?: partner
-                            if (src == target) return@async null
-                            val out = TranslateEngine.translate(blk.original, src, target)?.trim().orEmpty()
-                            if (out.isEmpty() || out.equals(blk.original, ignoreCase = true)) null
-                            else blk.copy(translated = out)
                         }
                     }.awaitAll().filterNotNull()
                 }
@@ -725,46 +735,60 @@ class AyXlateAccessibilityService : AccessibilityService() {
             val r = item.rect
             val padH = dp(7)
             val padV = dp(2)
-            val availW = (screenW - (r.left - offX) - dp(6)).coerceAtLeast(dp(56))
-            val targetW = (r.width() + padH * 2).coerceIn(dp(40), availW)
-            val shortSingleLine = item.original.length <= 28 && r.height() <= dp(44)
+            val maxRowW = (screenW - dp(8)).coerceAtLeast(dp(64))
+            val shortSingle = item.translated.length <= 26 && r.height() <= dp(46) && !item.translated.contains('\n')
             val baseSp = when {
                 item.isLarge && item.original.length <= 26 -> 16.5f
-                shortSingleLine && r.width() <= dp(96) -> 12f
                 else -> 12f
             }
             val textSp = (baseSp * AppPrefs.overlayTextScale.floatValue).coerceIn(8.5f, 30f)
             val chip = TextView(this).apply {
                 text = item.translated
                 setTextColor(Color.parseColor("#111318"))
-                // Opaque crisp white rounded chip covers 100% of original text cleanly with zero peek-through.
                 background = GradientDrawable().apply {
                     cornerRadius = dpF(10f)
                     setColor(Color.parseColor("#FCFCFE"))
                     setStroke(dp(1), Color.parseColor("#1F000000"))
                 }
                 setPadding(padH, padV, padH, padV)
-                minimumWidth = r.width().coerceAtMost(availW)
-                minimumHeight = r.height()
-                gravity = if (shortSingleLine && r.width() <= dp(104)) Gravity.CENTER else Gravity.CENTER_VERTICAL or Gravity.START
+                minimumHeight = r.height().coerceAtLeast(dp(20))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp)
                 typeface = Typeface.create(Typeface.DEFAULT, if (item.isLarge && item.original.length <= 26) Typeface.BOLD else Typeface.NORMAL)
-                maxLines = maxOf(2, (r.height() / dp(16)) + 1)
                 ellipsize = TextUtils.TruncateAt.END
                 elevation = dp(2).toFloat()
+            }
+            // Measure actual translated word width so short pills ("Todos", "Carretes", "Ver todo", "Codificación")
+            // never break mid-word, and narrow text in wide rows ("Soltero") stays tight instead of full-width!
+            val measuredW = (chip.paint.measureText(item.translated).toInt() + padH * 2 + dp(6))
+            val targetW: Int
+            val leftPx: Int
+            if (shortSingle) {
+                targetW = measuredW.coerceIn(dp(38), maxRowW)
+                chip.maxLines = 1
+                chip.gravity = Gravity.CENTER
+                leftPx = if (r.width() <= dp(110)) {
+                    (r.centerX() - offX - targetW / 2)
+                } else {
+                    (r.left - offX - padH / 2)
+                }.coerceIn(dp(4), (screenW - targetW - dp(4)).coerceAtLeast(dp(4)))
+            } else {
+                val availW = (screenW - (r.left - offX) - dp(6)).coerceAtLeast(dp(64))
+                targetW = maxOf(r.width() + padH * 2, minOf(measuredW, availW)).coerceIn(dp(64), availW)
+                chip.maxLines = maxOf(2, (r.height() / dp(15)) + 2)
+                chip.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                leftPx = (r.left - offX - padH / 2).coerceIn(dp(4), (screenW - targetW - dp(4)).coerceAtLeast(dp(4)))
             }
             val lp = FrameLayout.LayoutParams(
                 targetW,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                leftMargin = (r.left - offX - padH / 2).coerceAtLeast(dp(4))
+                leftMargin = leftPx
                 topMargin = (r.top - offY - padV).coerceAtLeast(dp(2))
             }
             canvas.addView(chip, lp)
         }
-        // Smooth fade-in only on initial wave (progressive subsequent waves slot in instantaneously with zero blink!).
         if (animateFade) {
-            canvas.animate().alpha(1f).setDuration(150L).start()
+            canvas.animate().alpha(1f).setDuration(140L).start()
         }
     }
 
