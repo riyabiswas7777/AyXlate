@@ -103,6 +103,9 @@ class AyXlateAccessibilityService : AccessibilityService() {
     private var lastTranslatedReply = ""
     private var lastChipSignature = ""
     private var notifiedDownloadingModel = false
+    @Volatile private var lastForeignLang = ""
+    @Volatile private var sawPendingModelThisScan = false
+    private var emptyAutoHintShownThisToggle = false
     private val ignoredSystemPkgs = setOf(
         "com.android.systemui",
         "android",
@@ -133,6 +136,23 @@ class AyXlateAccessibilityService : AccessibilityService() {
         if (initPkg.isNotBlank() && initPkg != packageName && AppPrefs.floatingPillEnabled.value && AppPrefs.isAppEnabled(initPkg)) {
             activePkg = initPkg
             ensurePillShown()
+        }
+        // Wire model download callbacks so auto-detected foreign languages toast once and auto-rescan when ready!
+        TranslateEngine.onModelDownloadStarted = { code ->
+            mainHandler.post {
+                if (liveOn) {
+                    sawPendingModelThisScan = true
+                    Toast.makeText(this, "Downloading ${TranslateEngine.labelFor(code)} model…", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        TranslateEngine.onModelDownloadComplete = {
+            mainHandler.post {
+                if (liveOn) {
+                    lastChipSignature = ""
+                    scheduleScan(80L)
+                }
+            }
         }
         // Immediately load downloaded model status & warm translator pool in background
         // (prevents false "model missing" loops after service restarts!).
@@ -170,6 +190,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        TranslateEngine.onModelDownloadStarted = null
+        TranslateEngine.onModelDownloadComplete = null
         removeAllOverlays()
         scope.cancel()
         isServiceActive.value = false
@@ -449,6 +471,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
             liveOn = true
             lastChipSignature = ""
             notifiedDownloadingModel = false
+            sawPendingModelThisScan = false
+            emptyAutoHintShownThisToggle = false
             updatePillAppearance()
             ensureLiveCanvas()
             scheduleScan(20L)
@@ -548,6 +572,11 @@ class AyXlateAccessibilityService : AccessibilityService() {
         "mute audio", "unmute", "send a gift", "shared with:",
     )
 
+    private fun isNameFollowRow(s: String): Boolean {
+        val l = s.lowercase()
+        return (l.endsWith(" · follow") || l.endsWith(" • follow") || l.endsWith(" · following") || l.endsWith(" • following")) && s.length <= 44
+    }
+
     private val tabPosSuffixRe = Regex(""",\s*(tab\s+)?\d+\s+of\s+\d+.*$""", RegexOption.IGNORE_CASE)
     private val selectedSuffixRe = Regex(""",\s*(selected|not selected|new).*$""", RegexOption.IGNORE_CASE)
 
@@ -577,6 +606,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
         if (s.length <= 2) return true
         val lower = s.lowercase()
         if (lower in uiNoiseDescriptions || lower.startsWith("double tap to")) return true
+        if (isNameFollowRow(s)) return true
         if (s.startsWith("@") && !s.contains(' ')) return true
         if (Regex("""^[A-Za-z0-9._-]+$""").matches(s) && s.contains('.')) return true
         return false
@@ -679,12 +709,14 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val partner = AppPrefs.partnerLang.value
         val auto = AppPrefs.autoDetectSource.value
         if (!notifiedDownloadingModel &&
-            (TranslateEngine.downloadedCodes[my] != true || TranslateEngine.downloadedCodes[partner] != true)
+            (TranslateEngine.downloadedCodes[my] != true ||
+                (partner != "auto" && TranslateEngine.downloadedCodes[partner] != true))
         ) {
             notifiedDownloadingModel = true
             TranslateEngine.prewarmPairAsync(my, partner)
         }
 
+        sawPendingModelThisScan = false
         scanJob?.cancel()
         scanJob = scope.launch {
             val ordered = blocks.sortedWith(compareBy({ it.rect.top }, { it.rect.left }))
@@ -709,6 +741,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
                                     if (detected == null || detected == my) return@withTimeoutOrNull null
                                     src = detected
                                     target = my
+                                    lastForeignLang = detected
                                 } else {
                                     target = when {
                                         detected != null && detected != my -> my
@@ -718,6 +751,9 @@ class AyXlateAccessibilityService : AccessibilityService() {
                                     src = detected ?: partner
                                 }
                                 if (src == target) return@withTimeoutOrNull null
+                                if (TranslateEngine.downloadedCodes[src] != true || TranslateEngine.downloadedCodes[target] != true) {
+                                    sawPendingModelThisScan = true
+                                }
                                 val out = TranslateEngine.translate(blk.original, src, target)?.trim().orEmpty()
                                 if (out.isEmpty() || out.equals(blk.original, ignoreCase = true)) null
                                 else blk.copy(translated = out)
@@ -735,6 +771,14 @@ class AyXlateAccessibilityService : AccessibilityService() {
                         firstWave = false
                     }
                 }
+            }
+            if (liveOn && accumulated.isEmpty() && partner == "auto" && !sawPendingModelThisScan && !emptyAutoHintShownThisToggle) {
+                emptyAutoHintShownThisToggle = true
+                Toast.makeText(
+                    this@AyXlateAccessibilityService,
+                    "Already in ${TranslateEngine.labelFor(my)} · Change My Language to translate",
+                    Toast.LENGTH_LONG,
+                ).show()
             }
         }
     }
@@ -785,7 +829,11 @@ class AyXlateAccessibilityService : AccessibilityService() {
             val targetW: Int
             var leftPx: Int
             if (shortSingle) {
-                targetW = measuredW.coerceIn(dp(38), maxRowW)
+                targetW = if (r.width() > dp(110)) {
+                    maxOf(measuredW, r.width() + padH).coerceIn(dp(38), maxRowW)
+                } else {
+                    measuredW.coerceIn(dp(38), maxRowW)
+                }
                 chip.maxLines = 1
                 chip.gravity = Gravity.CENTER
                 leftPx = if (r.width() <= dp(110)) {
@@ -852,8 +900,10 @@ class AyXlateAccessibilityService : AccessibilityService() {
             elevation = dp(12).toFloat()
         }
         val hdr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val targetReplyLang = AppPrefs.partnerLang.value.takeIf { it != "auto" }
+            ?: lastForeignLang.ifBlank { if (AppPrefs.myLang.value == "en") "hi" else "en" }
         val title = TextView(this).apply {
-            text = "Reply (${AppPrefs.myLang.value.uppercase()} → ${AppPrefs.partnerLang.value.uppercase()})"
+            text = "Reply (${AppPrefs.myLang.value.uppercase()} → ${targetReplyLang.uppercase()})"
             setTextColor(Color.WHITE)
             textSize = 14f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -904,7 +954,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 val txt = input.text?.toString()?.trim().orEmpty()
                 if (txt.isEmpty()) return@setOnClickListener
                 scope.launch {
-                    val out = TranslateEngine.translate(txt, AppPrefs.myLang.value, AppPrefs.partnerLang.value)
+                    val out = TranslateEngine.translate(txt, AppPrefs.myLang.value, targetReplyLang)
                     if (!out.isNullOrBlank()) {
                         lastTranslatedReply = out
                         val pasted = insertIntoActiveInput(out)
@@ -912,7 +962,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
                         status.text = if (pasted) "Inserted: $out" else "Copied: $out"
                         status.visibility = View.VISIBLE
                     } else {
-                        status.text = "Download ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)} model in Screen Translate"
+                        status.text = "Download ${TranslateEngine.labelFor(targetReplyLang)} model in Screen Translate"
                         status.visibility = View.VISIBLE
                     }
                 }

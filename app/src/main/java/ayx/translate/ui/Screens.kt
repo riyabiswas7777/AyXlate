@@ -565,11 +565,15 @@ fun ModelsScreen() {
                 Surface(
                     onClick = { AppPrefs.swapLanguages() },
                     shape = CircleShape,
-                    color = ACCENT_GREEN,
+                    color = if (AppPrefs.partnerLang.value == "auto") MaterialTheme.colorScheme.surfaceContainerHigh else ACCENT_GREEN,
                     modifier = Modifier.size(40.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.SwapHoriz, "swap", tint = Color(0xFF0B0E11))
+                        Icon(
+                            Icons.Filled.SwapHoriz,
+                            "swap",
+                            tint = if (AppPrefs.partnerLang.value == "auto") MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF0B0E11),
+                        )
                     }
                 }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
@@ -583,6 +587,16 @@ fun ModelsScreen() {
                     )
                 }
             }
+            Text(
+                if (AppPrefs.partnerLang.value == "auto") {
+                    "Any foreign language → ${TranslateEngine.labelFor(AppPrefs.myLang.value)}. Same-language (${TranslateEngine.labelFor(AppPrefs.myLang.value)}) text stays untouched — tap 'Me' on another language to translate it."
+                } else {
+                    "Two-way live translate: ${TranslateEngine.labelFor(AppPrefs.myLang.value)} ⇄ ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)}."
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+            )
         }
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
@@ -619,7 +633,7 @@ fun ModelsScreen() {
                                     append(m.nativeName)
                                     if (ready) append(" · ${Lang.t("Ready offline")}")
                                     if (isMine) append(" · My")
-                                    if (isPartner) append(" · Partner")
+                                    if (isPartner) append(" · Source")
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (ready) ACCENT_GREEN else MaterialTheme.colorScheme.onSurfaceVariant,

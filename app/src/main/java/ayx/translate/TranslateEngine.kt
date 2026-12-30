@@ -51,6 +51,9 @@ object TranslateEngine {
         }
     }
 
+    @Volatile var onModelDownloadStarted: ((String) -> Unit)? = null
+    @Volatile var onModelDownloadComplete: ((String) -> Unit)? = null
+
     val downloadedCodes = mutableStateMapOf<String, Boolean>()
     val downloadingCodes = mutableStateMapOf<String, Boolean>()
 
@@ -143,9 +146,16 @@ object TranslateEngine {
     fun cacheSize(): Int = cache.size()
 
     suspend fun detectLanguage(text: String): String? = withContext(Dispatchers.Default) {
+        // Strip emojis/symbols before LanguageID so posts like "🔥 Te ves hermosa ❤️" detect accurately.
+        val clean = text
+            .replace(Regex("""[^\p{L}\p{M}\p{N}\s'.,!?-]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (clean.length < 2) return@withContext null
         runCatching {
-            val tag = langIdentifier.identifyLanguage(text.take(240)).awaitTask()
-            if (tag == "und" || tag.isBlank()) null else TranslateLanguage.fromLanguageTag(tag)
+            val tag = langIdentifier.identifyLanguage(clean.take(240)).awaitTask()
+            if (tag == "und" || tag.isBlank() || tag.contains("-Latn", ignoreCase = true)) null
+            else TranslateLanguage.fromLanguageTag(tag) ?: TranslateLanguage.fromLanguageTag(tag.substringBefore('-'))
         }.getOrNull()
     }
 
@@ -192,10 +202,13 @@ object TranslateEngine {
         if (downloadedCodes[src] == true && downloadedCodes[dst] == true) return
         downloadMutex.withLock {
             if (downloadedCodes[src] == true && downloadedCodes[dst] == true) return
+            val missing = if (downloadedCodes[src] != true) src else dst
+            onModelDownloadStarted?.invoke(missing)
             val cond = DownloadConditions.Builder().build()
             client.downloadModelIfNeeded(cond).awaitTask()
             downloadedCodes[src] = true
             downloadedCodes[dst] = true
+            onModelDownloadComplete?.invoke(missing)
         }
     }
 
