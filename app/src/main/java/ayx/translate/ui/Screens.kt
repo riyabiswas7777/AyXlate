@@ -133,6 +133,7 @@ import ayx.translate.AyXlateAccessibilityService
 import ayx.translate.BackendClient
 import ayx.translate.BuildConfig
 import ayx.translate.Lang
+import ayx.translate.LangModelItem
 import ayx.translate.R
 import ayx.translate.ReleaseHighlight
 import ayx.translate.RemoteRelease
@@ -543,60 +544,108 @@ fun ModelsScreen() {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { TranslateEngine.refreshDownloadedModels() }
 
-    val models = remember(query) {
+    val models = remember(query, TranslateEngine.downloadedCodes.size, AppPrefs.myLang.value, AppPrefs.partnerLang.value) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) TranslateEngine.allModels
+        val filtered = if (q.isEmpty()) TranslateEngine.allModels
         else TranslateEngine.allModels.filter { it.displayName.lowercase().contains(q) || it.nativeName.lowercase().contains(q) || it.code.lowercase().contains(q) }
+        if (q.isEmpty()) {
+            filtered.sortedWith(
+                compareByDescending<LangModelItem> {
+                    it.code == AppPrefs.myLang.value || it.code == AppPrefs.partnerLang.value
+                }.thenByDescending {
+                    TranslateEngine.downloadedCodes[it.code] == true
+                }.thenBy { it.displayName },
+            )
+        } else filtered
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(10.dp))
-        // Language pair selector card
+        // Language pair selector card (Column prevents helper text from overlapping the row!)
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainer,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Column(Modifier.weight(1f)) {
-                    Text("My Language", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(TranslateEngine.labelFor(AppPrefs.myLang.value), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                }
-                Surface(
-                    onClick = { AppPrefs.swapLanguages() },
-                    shape = CircleShape,
-                    color = if (AppPrefs.partnerLang.value == "auto") MaterialTheme.colorScheme.surfaceContainerHigh else ACCENT_GREEN,
-                    modifier = Modifier.size(40.dp),
+            Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Filled.SwapHoriz,
-                            "swap",
-                            tint = if (AppPrefs.partnerLang.value == "auto") MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF0B0E11),
+                    Column(Modifier.weight(1f)) {
+                        Text("Me (I read)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            TranslateEngine.labelFor(AppPrefs.myLang.value),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Surface(
+                        onClick = {
+                            AppPrefs.swapLanguages()
+                            TranslateEngine.prewarmPairAsync(AppPrefs.myLang.value, AppPrefs.partnerLang.value)
+                            AyXlateAccessibilityService.instance?.onLanguagePairChanged()
+                        },
+                        shape = CircleShape,
+                        color = if (AppPrefs.partnerLang.value == "auto") MaterialTheme.colorScheme.surfaceContainerHigh else ACCENT_GREEN,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Filled.SwapHoriz,
+                                "swap",
+                                tint = if (AppPrefs.partnerLang.value == "auto") MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF0B0E11),
+                            )
+                        }
+                    }
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                        Text("Other", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            TranslateEngine.labelFor(AppPrefs.partnerLang.value),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                    Text("Source Language", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(TranslateEngine.labelFor(AppPrefs.partnerLang.value), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Text(
-                        if (AppPrefs.partnerLang.value == "auto") "Global auto" else "Tap to set Any",
+                        if (AppPrefs.partnerLang.value == "auto") {
+                            "Any language on screen → ${TranslateEngine.labelFor(AppPrefs.myLang.value)}"
+                        } else {
+                            "Two-way: ${TranslateEngine.labelFor(AppPrefs.myLang.value)} ⇄ ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = ACCENT_GREEN,
-                        modifier = Modifier.clickable { AppPrefs.setPartnerLang("auto") },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
                     )
+                    Surface(
+                        onClick = {
+                            AppPrefs.setPartnerLang("auto")
+                            AyXlateAccessibilityService.instance?.onLanguagePairChanged()
+                        },
+                        shape = CircleShape,
+                        color = if (AppPrefs.partnerLang.value == "auto") ACCENT_GREEN else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            if (AppPrefs.partnerLang.value == "auto") "Any ✓" else "Set Any",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (AppPrefs.partnerLang.value == "auto") Color(0xFF0B0E11) else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
                 }
             }
-            Text(
-                if (AppPrefs.partnerLang.value == "auto") {
-                    "Any foreign language → ${TranslateEngine.labelFor(AppPrefs.myLang.value)}. Same-language (${TranslateEngine.labelFor(AppPrefs.myLang.value)}) text stays untouched — tap 'Me' on another language to translate it."
-                } else {
-                    "Two-way live translate: ${TranslateEngine.labelFor(AppPrefs.myLang.value)} ⇄ ${TranslateEngine.labelFor(AppPrefs.partnerLang.value)}."
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-            )
         }
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
@@ -622,18 +671,18 @@ fun ModelsScreen() {
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = if (isMine || isPartner) BorderStroke(1.dp, ACCENT_GREEN.copy(alpha = 0.55f)) else null,
+                    border = if (isMine || isPartner) BorderStroke(1.dp, ACCENT_GREEN.copy(alpha = 0.65f)) else null,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f)) {
                             Text("${m.displayName} (${m.code.uppercase()})", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                             Text(
                                 buildString {
                                     append(m.nativeName)
                                     if (ready) append(" · ${Lang.t("Ready offline")}")
-                                    if (isMine) append(" · My")
-                                    if (isPartner) append(" · Source")
+                                    if (isMine) append(" · Me")
+                                    if (isPartner) append(" · Other")
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (ready) ACCENT_GREEN else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -642,8 +691,44 @@ fun ModelsScreen() {
                         if (busy) {
                             AyXlateLoadingIndicator(size = 24.dp, color = ACCENT_GREEN)
                         } else if (ready) {
-                            TextButton(onClick = { AppPrefs.setMyLang(m.code) }) { Text("Me") }
-                            TextButton(onClick = { AppPrefs.setPartnerLang(m.code) }) { Text("Other") }
+                            Surface(
+                                onClick = {
+                                    AppPrefs.setMyLang(m.code)
+                                    TranslateEngine.prewarmPairAsync(AppPrefs.myLang.value, AppPrefs.partnerLang.value)
+                                    AyXlateAccessibilityService.instance?.onLanguagePairChanged()
+                                },
+                                shape = CircleShape,
+                                color = if (isMine) ACCENT_GREEN else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Text(
+                                    if (isMine) "Me ✓" else "Me",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isMine) Color(0xFF0B0E11) else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                )
+                            }
+                            Surface(
+                                onClick = {
+                                    if (isMine) {
+                                        Toast.makeText(ctx, "Already selected as Me", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        AppPrefs.setPartnerLang(m.code)
+                                        TranslateEngine.prewarmPairAsync(AppPrefs.myLang.value, AppPrefs.partnerLang.value)
+                                        AyXlateAccessibilityService.instance?.onLanguagePairChanged()
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = if (isPartner) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Text(
+                                    if (isPartner) "Other ✓" else "Other",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isPartner) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
                             Surface(
                                 onClick = {
                                     scope.launch {

@@ -200,6 +200,18 @@ class AyXlateAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    fun onLanguagePairChanged() {
+        mainHandler.post {
+            notifiedDownloadingModel = false
+            emptyAutoHintShownThisToggle = false
+            lastChipSignature = ""
+            if (liveOn) {
+                fadeOutChips()
+                scheduleScan(80L)
+            }
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()

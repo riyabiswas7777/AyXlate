@@ -141,11 +141,15 @@ object AppPrefs {
     fun setMyLang(code: String) {
         myLang.value = code
         prefs?.edit()?.putString("myLang", code)?.apply()
+        if (partnerLang.value == code) {
+            setPartnerLang("auto")
+        }
     }
 
     fun setPartnerLang(code: String) {
-        partnerLang.value = code
-        prefs?.edit()?.putString("partnerLang", code)?.apply()
+        val next = if (code != "auto" && myLang.value == code) "auto" else code
+        partnerLang.value = next
+        prefs?.edit()?.putString("partnerLang", next)?.apply()
     }
 
     fun swapLanguages() {
