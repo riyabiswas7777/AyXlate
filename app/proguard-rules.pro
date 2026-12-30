@@ -16,9 +16,11 @@
     public static int wtf(...);
 }
 
-# ML Kit & AndroidX keep rules
--keep class com.google.mlkit.** { *; }
--keep class com.google.android.gms.** { *; }
+# Minimal ML Kit keep rules (consumer rules inside AARs handle internal reflection)
+-keep class com.google.mlkit.nl.translate.** { *; }
+-keep class com.google.mlkit.nl.languageid.** { *; }
+-keep class com.google.mlkit.vision.text.** { *; }
+-keep class com.google.mlkit.vision.common.** { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
 -dontwarn androidx.work.**

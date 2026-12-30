@@ -28,8 +28,12 @@ object AppPrefs {
     val partnerLang = mutableStateOf("auto") // "auto" = translate ANY global language into myLang!
     val autoDetectSource = mutableStateOf(true)
     val autoTranslate = mutableStateOf(true)
+    val ocrEnabled = mutableStateOf(true)
     val floatingPillEnabled = mutableStateOf(true)
     val overlayTextScale = mutableFloatStateOf(1.0f) // 0.75f .. 1.80f adjustable live chip text size
+    val chipBgColorArgb = mutableLongStateOf(0xFFFCFCFEL)
+    val chipTextColorArgb = mutableLongStateOf(0xFF111318L)
+    val chipAlphaPct = mutableIntStateOf(98) // 40..100 opacity
     val darkMode = mutableStateOf(true)
     val paletteId = mutableStateOf("mono_oled")
     val loadingShapeSet = mutableIntStateOf(0)
@@ -88,8 +92,12 @@ object AppPrefs {
         }
         autoDetectSource.value = p.getBoolean("autoDetectSource", true)
         autoTranslate.value = p.getBoolean("autoTranslate", true)
+        ocrEnabled.value = p.getBoolean("ocrEnabled", true)
         floatingPillEnabled.value = p.getBoolean("floatingPillEnabled", true)
         overlayTextScale.floatValue = p.getFloat("overlayTextScale", 1.0f).coerceIn(0.75f, 1.80f)
+        chipBgColorArgb.longValue = p.getLong("chipBgColorArgb", 0xFFFCFCFEL)
+        chipTextColorArgb.longValue = p.getLong("chipTextColorArgb", 0xFF111318L)
+        chipAlphaPct.intValue = p.getInt("chipAlphaPct", 98).coerceIn(40, 100)
         darkMode.value = p.getBoolean("darkMode", true)
         paletteId.value = p.getString("paletteId", "mono_oled") ?: "mono_oled"
         loadingShapeSet.intValue = p.getInt("loadingShapeSet", 0)
@@ -180,6 +188,34 @@ object AppPrefs {
         overlayTextScale.floatValue = clamped
         prefs?.edit()?.putFloat("overlayTextScale", clamped)?.apply()
     }
+
+    fun setOcrEnabled(v: Boolean) {
+        ocrEnabled.value = v
+        prefs?.edit()?.putBoolean("ocrEnabled", v)?.apply()
+    }
+
+    fun setChipStyle(bgArgb: Long, textArgb: Long) {
+        chipBgColorArgb.longValue = bgArgb
+        chipTextColorArgb.longValue = textArgb
+        prefs?.edit()
+            ?.putLong("chipBgColorArgb", bgArgb)
+            ?.putLong("chipTextColorArgb", textArgb)
+            ?.apply()
+    }
+
+    fun setChipAlphaPct(pct: Int) {
+        val clamped = pct.coerceIn(40, 100)
+        chipAlphaPct.intValue = clamped
+        prefs?.edit()?.putInt("chipAlphaPct", clamped)?.apply()
+    }
+
+    fun resolvedChipBgColor(): Int {
+        val base = chipBgColorArgb.longValue.toInt()
+        val alpha = ((chipAlphaPct.intValue.coerceIn(40, 100) * 255) / 100) and 0xFF
+        return (alpha shl 24) or (base and 0x00FFFFFF)
+    }
+
+    fun resolvedChipTextColor(): Int = chipTextColorArgb.longValue.toInt()
 
     fun setDarkMode(v: Boolean) {
         darkMode.value = v

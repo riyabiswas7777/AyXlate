@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -18,6 +19,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -41,9 +43,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import kotlin.math.abs
 
 /**
@@ -106,6 +111,10 @@ class AyXlateAccessibilityService : AccessibilityService() {
     @Volatile private var lastForeignLang = ""
     @Volatile private var sawPendingModelThisScan = false
     private var emptyAutoHintShownThisToggle = false
+    private var lastOcrAtMs = 0L
+    private var ocrAllowedThisScan = true
+    @Volatile private var ocrBusy = false
+    private var lastRenderedItems: List<TextBlock> = emptyList()
     private val ignoredSystemPkgs = setOf(
         "com.android.systemui",
         "android",
@@ -205,9 +214,18 @@ class AyXlateAccessibilityService : AccessibilityService() {
             notifiedDownloadingModel = false
             emptyAutoHintShownThisToggle = false
             lastChipSignature = ""
+            ocrAllowedThisScan = true
             if (liveOn) {
                 fadeOutChips()
                 scheduleScan(80L)
+            }
+        }
+    }
+
+    fun onStyleChanged() {
+        mainHandler.post {
+            if (liveOn && lastRenderedItems.isNotEmpty()) {
+                renderLiveChips(lastRenderedItems, animateFade = false)
             }
         }
     }
@@ -254,24 +272,28 @@ class AyXlateAccessibilityService : AccessibilityService() {
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 lastChipSignature = ""
+                ocrAllowedThisScan = true
                 fadeOutChips()
-                scheduleScan(160L)
+                scheduleScan(180L)
             }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                 lastChipSignature = ""
-                scheduleScan(160L)
+                ocrAllowedThisScan = true
+                scheduleScan(180L)
             }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 if (event.isFullScreen) {
                     lastChipSignature = ""
+                    ocrAllowedThisScan = true
                     fadeOutChips()
-                    scheduleScan(200L)
+                    scheduleScan(220L)
                 }
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                 // Never cancel an in-flight translation wave on Facebook's animated content ticks!
                 if (scanJob?.isActive != true) {
-                    scheduleScan(400L)
+                    ocrAllowedThisScan = false
+                    scheduleScan(450L)
                 }
             }
         }
@@ -485,6 +507,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
             notifiedDownloadingModel = false
             sawPendingModelThisScan = false
             emptyAutoHintShownThisToggle = false
+            ocrAllowedThisScan = true
             updatePillAppearance()
             ensureLiveCanvas()
             scheduleScan(20L)
@@ -580,9 +603,11 @@ class AyXlateAccessibilityService : AccessibilityService() {
         "to react", "to activate", "reply to ", "go to profile", "view profile",
         "open menu", "like button", "share button", "reply button", "comment button",
         "send button", "close button", "more button", ", button", " button.", " button,",
-        "sticker,", "avatar is ", "unseen story", "'s story",
+        "sticker,", "avatar is ", "unseen story", "'s story", ", story,", "story, active",
         "mute audio", "unmute", "send a gift", "shared with:",
     )
+
+    private val activeAgoRe = Regex("""active\s+\d+\s*(m|h|d|min|mins|minute|minutes|hr|hrs|hour|hours|day|days)\s+ago""", RegexOption.IGNORE_CASE)
 
     private fun isNameFollowRow(s: String): Boolean {
         val l = s.lowercase()
@@ -603,6 +628,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
         // Never chip top-bar nav icons that have no visible text
         if (r.top < dp(122) && lower.contains("tab ") && lower.contains(" of ")) return null
         if (talkBackSkipPhrases.any { lower.contains(it) }) return null
+        if (activeAgoRe.containsMatchIn(d)) return null
         if (lower.endsWith(" button") || (lower.startsWith("open ") && lower.contains("story"))) return null
         if (Regex("""^tab\s+\d+""", RegexOption.IGNORE_CASE).containsMatchIn(d)) return null
         val stripped = d
@@ -707,12 +733,19 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 .thenBy { it.rect.width().toLong() * it.rect.height().toLong() },
         )
         for (candidate in prioritized) {
-            val collides = blocks.any { existing -> overlapRatio(existing.rect, candidate.rect) > 0.70f }
+            val collides = blocks.any { existing -> overlapRatio(existing.rect, candidate.rect) > 0.78f }
             if (!collides) blocks.add(candidate)
         }
 
-        if (blocks.isEmpty()) {
+        val wantOcr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            AppPrefs.ocrEnabled.value &&
+            ocrAllowedThisScan &&
+            !ocrBusy &&
+            (System.currentTimeMillis() - lastOcrAtMs >= 1150L)
+
+        if (blocks.isEmpty() && !wantOcr) {
             lastChipSignature = ""
+            lastRenderedItems = emptyList()
             clearLiveChips(immediate = false)
             return
         }
@@ -729,73 +762,169 @@ class AyXlateAccessibilityService : AccessibilityService() {
         }
 
         sawPendingModelThisScan = false
+        val doOcrNow = wantOcr
+        ocrAllowedThisScan = false
         scanJob?.cancel()
         scanJob = scope.launch {
-            val ordered = blocks.sortedWith(compareBy({ it.rect.top }, { it.rect.left }))
-            val accumulated = ArrayList<TextBlock>(ordered.size)
-            val chunks = ordered.chunked(16)
-            var firstWave = true
+            val allBlocks = ArrayList<TextBlock>(blocks)
+            val accumulated = ArrayList<TextBlock>(blocks.size + 16)
 
-            for (chunk in chunks) {
-                if (!liveOn) return@launch
-                val wave = withContext(Dispatchers.Default) {
-                    chunk.map { blk ->
-                        async {
-                            withTimeoutOrNull(1800L) {
-                                val detected = if (auto || partner == "auto") {
-                                    TranslateEngine.detectLanguage(blk.original) ?: TranslateEngine.inferScriptLang(blk.original)
-                                } else null
-                                // Global mode ("auto"): translate ANY detected foreign language directly into myLang!
-                                // Explicit pair (e.g. EN <-> HI): translate both ways.
-                                val target: String
-                                val src: String
-                                if (partner == "auto") {
-                                    if (detected == null || detected == my) return@withTimeoutOrNull null
-                                    src = detected
-                                    target = my
-                                    lastForeignLang = detected
-                                } else {
-                                    target = when {
-                                        detected != null && detected != my -> my
-                                        detected != null && detected == my && partner != my -> partner
-                                        else -> my
+            // Capture raw image/video pixels BEFORE drawing chips (never reads our own chips!).
+            val ocrDeferred = if (doOcrNow) {
+                async { captureAndRecognizeScreenText(screenW, screenH, allBlocks) }
+            } else null
+
+            suspend fun translateBatch(list: List<TextBlock>, animateFirst: Boolean) {
+                var firstWave = animateFirst
+                val ordered = list.sortedWith(compareBy({ it.rect.top }, { it.rect.left }))
+                for (chunk in ordered.chunked(16)) {
+                    if (!liveOn) return
+                    val wave = withContext(Dispatchers.Default) {
+                        chunk.map { blk ->
+                            async {
+                                withTimeoutOrNull(2800L) {
+                                    val detected = if (auto || partner == "auto") {
+                                        TranslateEngine.detectLanguage(blk.original) ?: TranslateEngine.inferScriptLang(blk.original)
+                                    } else null
+                                    val target: String
+                                    val src: String
+                                    if (partner == "auto") {
+                                        if (detected == null || detected == my) return@withTimeoutOrNull null
+                                        src = detected
+                                        target = my
+                                        lastForeignLang = detected
+                                    } else {
+                                        target = when {
+                                            detected != null && detected != my -> my
+                                            detected != null && detected == my && partner != my -> partner
+                                            else -> my
+                                        }
+                                        src = detected ?: partner
                                     }
-                                    src = detected ?: partner
+                                    if (src == target) return@withTimeoutOrNull null
+                                    if (TranslateEngine.downloadedCodes[src] != true || TranslateEngine.downloadedCodes[target] != true) {
+                                        sawPendingModelThisScan = true
+                                    }
+                                    val out = TranslateEngine.translate(blk.original, src, target)?.trim().orEmpty()
+                                    if (out.isEmpty() || out.equals(blk.original, ignoreCase = true)) null
+                                    else blk.copy(translated = out)
                                 }
-                                if (src == target) return@withTimeoutOrNull null
-                                if (TranslateEngine.downloadedCodes[src] != true || TranslateEngine.downloadedCodes[target] != true) {
-                                    sawPendingModelThisScan = true
-                                }
-                                val out = TranslateEngine.translate(blk.original, src, target)?.trim().orEmpty()
-                                if (out.isEmpty() || out.equals(blk.original, ignoreCase = true)) null
-                                else blk.copy(translated = out)
                             }
+                        }.awaitAll().filterNotNull()
+                    }
+                    if (!liveOn) return
+                    if (wave.isNotEmpty()) {
+                        accumulated.addAll(wave)
+                        val sig = accumulated.joinToString("\n") { "${it.rect.left},${it.rect.top}:${it.translated}" }
+                        if (sig != lastChipSignature || (liveCanvas?.childCount ?: 0) == 0) {
+                            lastChipSignature = sig
+                            renderLiveChips(accumulated.toList(), animateFade = firstWave)
+                            firstWave = false
                         }
-                    }.awaitAll().filterNotNull()
-                }
-                if (!liveOn) return@launch
-                if (wave.isNotEmpty()) {
-                    accumulated.addAll(wave)
-                    val sig = accumulated.joinToString("\n") { "${it.rect.left},${it.rect.top}:${it.translated}" }
-                    if (sig != lastChipSignature || (liveCanvas?.childCount ?: 0) == 0) {
-                        lastChipSignature = sig
-                        renderLiveChips(accumulated.toList(), animateFade = firstWave)
-                        firstWave = false
                     }
                 }
             }
+
+            // Phase 1: fast AccessibilityNodeInfo scan (labels, captions, bios, comments).
+            translateBatch(blocks, animateFirst = true)
+
+            // Phase 2: merge OCR lines found inside images, cover photos, memes & videos!
+            val ocrBlocks = ocrDeferred?.await().orEmpty()
+            if (liveOn && ocrBlocks.isNotEmpty()) {
+                translateBatch(ocrBlocks, animateFirst = accumulated.isEmpty())
+            }
+
             if (liveOn && accumulated.isEmpty() && partner == "auto" && !sawPendingModelThisScan && !emptyAutoHintShownThisToggle) {
                 emptyAutoHintShownThisToggle = true
                 Toast.makeText(
                     this@AyXlateAccessibilityService,
-                    "Already in ${TranslateEngine.labelFor(my)} · Change My Language to translate",
+                    "Already in ${TranslateEngine.labelFor(my)} · Change Me language to translate",
                     Toast.LENGTH_LONG,
                 ).show()
             }
         }
     }
 
+    private suspend fun captureAndRecognizeScreenText(
+        screenW: Int,
+        screenH: Int,
+        existingBlocks: List<TextBlock>,
+    ): List<TextBlock> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
+        if (ocrBusy) return emptyList()
+        ocrBusy = true
+        lastOcrAtMs = System.currentTimeMillis()
+        var bmp: Bitmap? = null
+        try {
+            val canvas = liveCanvas
+            val wasVisible = canvas?.visibility == View.VISIBLE && canvas.childCount > 0 && canvas.alpha > 0.05f
+            if (wasVisible) canvas?.visibility = View.INVISIBLE
+            delay(60L)
+            bmp = suspendCancellableCoroutine<Bitmap?> { cont ->
+                runCatching {
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        mainExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(result: ScreenshotResult) {
+                                val soft = runCatching {
+                                    val hw = result.hardwareBuffer
+                                    try {
+                                        val wrapped = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
+                                        val copy = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                                        wrapped?.recycle()
+                                        if (copy != null && copy.width > 720) {
+                                            val nh = (copy.height * (720f / copy.width)).toInt().coerceAtLeast(1)
+                                            val scaled = Bitmap.createScaledBitmap(copy, 720, nh, true)
+                                            if (scaled !== copy) copy.recycle()
+                                            scaled
+                                        } else copy
+                                    } finally {
+                                        hw.close()
+                                    }
+                                }.getOrNull()
+                                if (cont.isActive) cont.resume(soft)
+                            }
+                            override fun onFailure(errorCode: Int) {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        },
+                    )
+                }.onFailure {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+            if (wasVisible) canvas?.visibility = View.VISIBLE
+            val captured = bmp ?: return emptyList()
+            val lines = OcrEngine.recognizeLines(captured, screenW, screenH)
+            val pillRect = Rect()
+            val hasPill = pillView?.let { pv ->
+                val loc = IntArray(2)
+                pv.getLocationOnScreen(loc)
+                pillRect.set(loc[0] - dp(8), loc[1] - dp(8), loc[0] + pv.width + dp(8), loc[1] + pv.height + dp(8))
+                pv.width > 0
+            } ?: false
+            return lines.mapNotNull { ob ->
+                if (hasPill && Rect.intersects(pillRect, ob.screenRect)) return@mapNotNull null
+                if (shouldSkipNodeText(ob.text)) return@mapNotNull null
+                if (existingBlocks.any { overlapRatio(it.rect, ob.screenRect) > 0.45f }) return@mapNotNull null
+                if (isCenteredProfileHeading(ob.text, ob.screenRect, screenW)) return@mapNotNull null
+                TextBlock(
+                    original = ob.text,
+                    rect = ob.screenRect,
+                    isLarge = ob.screenRect.height() >= dp(30),
+                    hasOwnText = true,
+                )
+            }
+        } finally {
+            liveCanvas?.visibility = View.VISIBLE
+            bmp?.let { if (!it.isRecycled) it.recycle() }
+            ocrBusy = false
+        }
+    }
+
     private fun renderLiveChips(items: List<TextBlock>, animateFade: Boolean = true) {
+        lastRenderedItems = items
         ensureLiveCanvas()
         val canvas = liveCanvas ?: return
         val loc = IntArray(2)
@@ -804,6 +933,11 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val offY = loc[1]
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
+
+        val chipBg = AppPrefs.resolvedChipBgColor()
+        val chipTxt = AppPrefs.resolvedChipTextColor()
+        val isDarkChip = ((Color.red(chipBg) * 299 + Color.green(chipBg) * 587 + Color.blue(chipBg) * 114) / 1000) < 128
+        val chipStroke = if (isDarkChip) Color.parseColor("#33FFFFFF") else Color.parseColor("#1F000000")
 
         canvas.animate().cancel()
         canvas.removeAllViews()
@@ -824,11 +958,11 @@ class AyXlateAccessibilityService : AccessibilityService() {
             val textSp = (baseSp * AppPrefs.overlayTextScale.floatValue).coerceIn(8.5f, 30f)
             val chip = TextView(this).apply {
                 text = item.translated
-                setTextColor(Color.parseColor("#111318"))
+                setTextColor(chipTxt)
                 background = GradientDrawable().apply {
                     cornerRadius = dpF(10f)
-                    setColor(Color.parseColor("#FCFCFE"))
-                    setStroke(dp(1), Color.parseColor("#1F000000"))
+                    setColor(chipBg)
+                    setStroke(dp(1), chipStroke)
                 }
                 setPadding(padH, padV, padH, padV)
                 minimumHeight = r.height().coerceAtLeast(dp(20))
@@ -841,14 +975,14 @@ class AyXlateAccessibilityService : AccessibilityService() {
             val targetW: Int
             var leftPx: Int
             if (shortSingle) {
-                targetW = if (r.width() > dp(110)) {
+                targetW = if (r.width() > dp(56)) {
                     maxOf(measuredW, r.width() + padH).coerceIn(dp(38), maxRowW)
                 } else {
                     measuredW.coerceIn(dp(38), maxRowW)
                 }
                 chip.maxLines = 1
                 chip.gravity = Gravity.CENTER
-                leftPx = if (r.width() <= dp(110)) {
+                leftPx = if (r.width() <= dp(56)) {
                     (r.centerX() - offX - targetW / 2)
                 } else {
                     (r.left - offX - padH / 2)

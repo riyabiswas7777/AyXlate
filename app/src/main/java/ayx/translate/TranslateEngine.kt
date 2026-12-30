@@ -6,6 +6,7 @@ import com.google.android.gms.tasks.Task
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.common.model.RemoteModelManager
 import com.google.mlkit.nl.languageid.LanguageIdentification
+import com.google.mlkit.nl.languageid.LanguageIdentificationOptions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.Translation
@@ -35,7 +36,10 @@ data class LangModelItem(
  */
 object TranslateEngine {
     private val modelManager = RemoteModelManager.getInstance()
-    private val langIdentifier = LanguageIdentification.getClient()
+    // Lower threshold (0.20f vs default 0.50f) catches short labels like "Reels", "Message", "Lives in Siliguri"!
+    private val langIdentifier = LanguageIdentification.getClient(
+        LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.20f).build(),
+    )
     private val modelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cache = LruCache<String, String>(600)
     private val poolMutex = Mutex()
@@ -251,7 +255,7 @@ object TranslateEngine {
             }
         }
         if (latin >= 2) {
-            return if (AppPrefs.myLang.value == "en" || AppPrefs.partnerLang.value == "en") "en" else null
+            return if (AppPrefs.myLang.value != "en") "en" else null
         }
         return null
     }

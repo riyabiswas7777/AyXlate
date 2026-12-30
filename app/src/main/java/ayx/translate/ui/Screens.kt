@@ -835,36 +835,106 @@ fun SettingsScreen(
         if (expandedCard == "translation") {
             item(key = "s_exp_trans") {
                 SettingsCard("Translation") {
-                    ToggleRow("Auto-detect language", "Bidirectional auto detect (e.g. EN <-> HI)", AppPrefs.autoDetectSource.value) { AppPrefs.setAutoDetectSource(it) }
+                    ToggleRow("Auto-detect language", "Global auto detect (Any → Me) or two-way pair", AppPrefs.autoDetectSource.value) { AppPrefs.setAutoDetectSource(it) }
+                    HorizontalDivider(color = scheme.onSurface.copy(alpha = 0.06f))
+                    ToggleRow("Read text in images & videos (OCR)", "Reads Latin & Hindi text inside photos/videos (Android 11+)", AppPrefs.ocrEnabled.value) {
+                        AppPrefs.setOcrEnabled(it)
+                        AyXlateAccessibilityService.instance?.onLanguagePairChanged()
+                    }
                     HorizontalDivider(color = scheme.onSurface.copy(alpha = 0.06f))
                     ToggleRow("Auto-refresh on scroll", "Re-translates smoothly when scrolling stops", AppPrefs.autoTranslate.value) { AppPrefs.setAutoTranslate(it) }
                     HorizontalDivider(color = scheme.onSurface.copy(alpha = 0.06f))
                     ToggleRow("Floating bubble", "Steady pill in selected apps (tap = live translate, hold = reply)", AppPrefs.floatingPillEnabled.value) { AppPrefs.setFloatingPillEnabled(it) }
                     HorizontalDivider(color = scheme.onSurface.copy(alpha = 0.06f))
-                    // Adjustable screen overlay text size with live white chip preview!
+                    // Adjustable screen overlay text size, box color & opacity with live preview chip!
                     val txtScale = AppPrefs.overlayTextScale.floatValue
                     val pct = (txtScale * 100f).toInt()
-                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val alphaPct = AppPrefs.chipAlphaPct.intValue
+                    val curBgLong = AppPrefs.chipBgColorArgb.longValue
+                    val curTxtLong = AppPrefs.chipTextColorArgb.longValue
+                    val previewBg = Color(AppPrefs.resolvedChipBgColor())
+                    val previewTxt = Color(curTxtLong.toInt())
+                    val chipPresets = remember {
+                        listOf(
+                            Triple("White", 0xFFFCFCFEL, 0xFF111318L),
+                            Triple("AMOLED", 0xFF12141AL, 0xFFFFFFFFL),
+                            Triple("Emerald", 0xFF25D366L, 0xFF08100BL),
+                            Triple("Amber", 0xFFFFE082L, 0xFF1B1404L),
+                            Triple("Sky", 0xFFCFE9FFL, 0xFF0A1D2EL),
+                            Triple("Rose", 0xFFFFD6E0L, 0xFF2B0E18L),
+                            Triple("Lavender", 0xFFE4D7FFL, 0xFF1E1333L),
+                            Triple("Slate", 0xFF2B3240L, 0xFFFFFFFFL),
+                            Triple("Mint", 0xFFCFFFE5L, 0xFF082417L),
+                            Triple("Crimson", 0xFF8B1E2DL, 0xFFFFFFFFL),
+                        )
+                    }
+                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Box color", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                            Text(
+                                chipPresets.firstOrNull { it.second == curBgLong }?.first ?: "Custom",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ACCENT_GREEN,
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            chipPresets.forEach { (name, bgArgb, txtArgb) ->
+                                val sel = curBgLong == bgArgb
+                                Surface(
+                                    onClick = {
+                                        AppPrefs.setChipStyle(bgArgb, txtArgb)
+                                        AyXlateAccessibilityService.instance?.onStyleChanged()
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (sel) ACCENT_GREEN.copy(alpha = 0.20f) else scheme.surfaceContainerHigh,
+                                    border = BorderStroke(if (sel) 1.8.dp else 0.8.dp, if (sel) ACCENT_GREEN else scheme.onSurface.copy(alpha = 0.12f)),
+                                ) {
+                                    Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Box(
+                                            Modifier.size(15.dp).clip(CircleShape).background(Color(bgArgb.toInt()))
+                                                .border(0.8.dp, scheme.onSurface.copy(alpha = 0.25f), CircleShape),
+                                        )
+                                        Text(name, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Box opacity", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                            Text("$alphaPct%", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = ACCENT_GREEN)
+                        }
+                        Slider(
+                            value = alphaPct.toFloat(),
+                            onValueChange = {
+                                AppPrefs.setChipAlphaPct(it.toInt())
+                                AyXlateAccessibilityService.instance?.onStyleChanged()
+                            },
+                            valueRange = 40f..100f,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("Screen text size", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                             Text("$pct%", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = ACCENT_GREEN)
                         }
                         Slider(
                             value = txtScale,
-                            onValueChange = { AppPrefs.setOverlayTextScale(it) },
+                            onValueChange = {
+                                AppPrefs.setOverlayTextScale(it)
+                                AyXlateAccessibilityService.instance?.onStyleChanged()
+                            },
                             valueRange = 0.75f..1.80f,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFFFCFCFE),
-                            border = BorderStroke(1.dp, Color(0x1F000000)),
+                            color = previewBg,
+                            border = BorderStroke(1.dp, Color(0x2A808080)),
                         ) {
                             Text(
                                 "Preview: नमस्ते दोस्त!",
-                                color = Color(0xFF111318),
+                                color = previewTxt,
                                 fontSize = androidx.compose.ui.unit.TextUnit(12f * txtScale, androidx.compose.ui.unit.TextUnitType.Sp),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             )
                         }
                     }

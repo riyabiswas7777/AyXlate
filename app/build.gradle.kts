@@ -23,6 +23,10 @@ android {
         ndk {
             abiFilters += "arm64-v8a"
         }
+        resourceConfigurations += listOf(
+            "en", "hi", "bn", "ar", "es", "fr", "pt", "ru",
+            "id", "tr", "ur", "ta", "te", "zh", "ja", "ko",
+        )
     }
 
     val hasKeystore = System.getenv("KEYSTORE_FILE") != null
@@ -97,9 +101,11 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // On-device ultra-fast offline translation (~0.1s) + instant language ID
+    // On-device ultra-fast offline translation + lite unbundled Play Services LanguageID & Image/Video OCR
     implementation("com.google.mlkit:translate:17.0.3")
-    implementation("com.google.mlkit:language-id:17.0.6")
+    implementation("com.google.android.gms:play-services-mlkit-language-id:17.0.0")
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition-devanagari:16.0.2")
 
     // Periodic background checks for backend app releases & push notifications
     implementation("androidx.work:work-runtime-ktx:2.9.0")
