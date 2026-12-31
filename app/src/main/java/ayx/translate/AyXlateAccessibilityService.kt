@@ -103,9 +103,9 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val copyIcon: ImageView,
         val chipTxtColor: Int,
     )
-    private val hitPool = ArrayList<View>(8)
-    private val hitLpPool = ArrayList<WindowManager.LayoutParams>(8)
-    private val hitRefs = ArrayList<InlineActionRef>(8)
+    private val hitPool = ArrayList<View>(16)
+    private val hitLpPool = ArrayList<WindowManager.LayoutParams>(16)
+    private val hitRefs = ArrayList<InlineActionRef>(16)
     private var replySheet: View? = null
     private var activePkg: String = ""
     private var liveOn = false
@@ -633,7 +633,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
     private val uiNoiseDescriptions = setOf(
         "back", "search", "camera", "menu", "home", "notifications", "notification",
         "profile picture", "cover photo", "navigate up", "more options", "close",
-        "add", "double tap to activate", "edit", "share", "like", "comment",
+        "add", "double tap to activate", "edit", "share", "like", "comment", "react", "reacts",
         "mute", "unmute", "mute audio", "mute sound", "sound on", "sound off",
         "audio on", "audio off", "write a comment", "write a comment...", "write a comment…",
         "add a comment", "add a comment...", "type a message", "search facebook",
@@ -651,9 +651,12 @@ class AyXlateAccessibilityService : AccessibilityService() {
         "sticker,", "avatar is ", "unseen story", "'s story", ", story,", "story, active",
         "mute audio", "mute sound", "unmute", "sound on", "sound off", "audio on", "audio off",
         "play video", "pause video", "send a gift", "shared with:", "may be an image",
-        "open photo", "open video", "write a comment", "add a comment", "view comments",
+        "open photo", "open video", "expand photo", "view full photo", "featured collection",
+        "photo description", "write a comment", "add a comment", "view comments",
         "double tap and hold", "to show reaction",
     )
+
+    private val photoOfRe = Regex("""photo\s+\d+\s+of\s+\d+""", RegexOption.IGNORE_CASE)
 
     private fun normalizeForFilter(s: String): String =
         s.replace('\u00A0', ' ')
@@ -688,7 +691,10 @@ class AyXlateAccessibilityService : AccessibilityService() {
         if (r.top < dp(122) && lower.contains("tab ") && lower.contains(" of ")) return null
         if (r.width() <= dp(48) && r.height() <= dp(48) && d.length > 18) return null
         if (talkBackSkipPhrases.any { lower.contains(it) }) return null
+        if (photoOfRe.containsMatchIn(lower)) return null
         if (activeAgoRe.containsMatchIn(lower)) return null
+        // Skip hidden off-header accessibility descriptions that bleed onto sticky top tabs!
+        if (r.top < dp(138) && r.height() >= dp(60)) return null
         if (lower.endsWith(" button") || (lower.startsWith("open ") && lower.contains("story"))) return null
         if (Regex("""^tab\s+\d+""", RegexOption.IGNORE_CASE).containsMatchIn(lower)) return null
         val stripped = d
@@ -772,9 +778,14 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 } else ""
                 val raw = ownText.ifEmpty { descText }
                 if (raw.isNotEmpty() && !shouldSkipNodeText(raw)) {
-                    val tooTallContainer = ownText.isEmpty() && rect.height() > dp(280)
-                    val hitsPill = pillRect != null && Rect.intersects(pillRect, rect)
-                    if (!tooTallContainer && !hitsPill && !isTopBarIconNoise(rect) &&
+                    val tooTallContainer = ownText.isEmpty() && rect.height() > dp(160)
+                    // Never drop a full-width row just because the floating ON button overlaps its right margin!
+                    val buriedUnderPill = pillRect != null &&
+                        Rect.intersects(pillRect, rect) &&
+                        rect.left >= pillRect.left - dp(6) &&
+                        rect.right <= pillRect.right + dp(6)
+                    val underStickyHeaderDesc = ownText.isEmpty() && rect.top < dp(138)
+                    if (!tooTallContainer && !buriedUnderPill && !underStickyHeaderDesc && !isTopBarIconNoise(rect) &&
                         rect.width() >= dp(18) && rect.height() >= dp(10) &&
                         rect.bottom > minY && rect.top < maxY && rect.right > 0 && rect.left < screenW &&
                         !isCenteredProfileHeading(raw, rect, screenW)
@@ -1027,7 +1038,10 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 pv.width > 0
             } ?: false
             return lines.mapNotNull { ob ->
-                if (hasPill && Rect.intersects(pillRect, ob.screenRect)) return@mapNotNull null
+                if (hasPill && Rect.intersects(pillRect, ob.screenRect) &&
+                    ob.screenRect.left >= pillRect.left - dp(6) &&
+                    ob.screenRect.right <= pillRect.right + dp(6)
+                ) return@mapNotNull null
                 if (isTopBarIconNoise(ob.screenRect)) return@mapNotNull null
                 if (ob.text.length <= 2) return@mapNotNull null
                 if (shouldSkipNodeText(ob.text)) return@mapNotNull null
@@ -1077,13 +1091,17 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val sorted = items.sortedWith(compareByDescending<TextBlock> { it.hasOwnText }.thenBy { it.rect.top }.thenBy { it.rect.left })
         val placedRects = ArrayList<Rect>(sorted.size)
         val placedTexts = ArrayList<Pair<Int, String>>(sorted.size)
-        val inlineActions = ArrayList<InlineActionRef>(8)
+        val inlineActions = ArrayList<InlineActionRef>(16)
         val inlineCtrlW = dp(48)
 
         for (item in sorted) {
             val r = item.rect
-            if (pillRect != null && Rect.intersects(pillRect, r)) continue
             if (isTopBarIconNoise(r)) continue
+            val buriedUnderPill = pillRect != null &&
+                Rect.intersects(pillRect, r) &&
+                r.left >= pillRect.left - dp(6) &&
+                r.right <= pillRect.right + dp(6)
+            if (buriedUnderPill) continue
             val normTxt = item.translated.trim().lowercase()
             // Never render duplicate translated phrase in the same vertical band!
             if (placedTexts.any { (cy, t) -> t == normTxt && abs(cy - r.centerY()) < dp(56) }) continue
@@ -1096,35 +1114,46 @@ class AyXlateAccessibilityService : AccessibilityService() {
             val singleTextW = tvTmp.paint.measureText(item.translated).toInt() + padH * 2 + dp(4)
             val shortSingle = item.translated.length <= 28 && r.height() <= dp(44) && !item.translated.contains('\n')
 
-            // Only attach inline [▶ ⧉] when chip is a meaningful phrase with enough room
-            // (keeps tiny nav pills like "रीलें", "तस्वीरें", "आयोजन" ultra-clean with zero collision!).
-            val showInlineActions = inlineActions.size < 8 &&
-                item.translated.length >= 4 &&
-                r.width() >= dp(76) &&
-                r.height() >= dp(14)
-
             val boxLeftBound = (r.left - offX).coerceIn(dp(4), (screenW - dp(40)).coerceAtLeast(dp(4)))
-            val maxAvailW = (screenW - boxLeftBound - dp(4)).coerceAtLeast(dp(40))
+            // If this chip shares vertical band with the ON pill, clamp its right edge left of the ON pill
+            // so "What's on your mind?" and "Not everyone asks..." translate cleanly instead of disappearing!
+            val pillRowClamp = if (pillRect != null &&
+                r.bottom > pillRect.top + offY &&
+                r.top < pillRect.bottom + offY &&
+                boxLeftBound < pillRect.left - offX - dp(40)
+            ) {
+                pillRect.left - offX - dp(6)
+            } else {
+                screenW - dp(4)
+            }
+            val maxAvailW = (pillRowClamp - boxLeftBound).coerceAtLeast(dp(40))
+
+            // Put inline [▶ ⧉] on ALL readable chips that have space (skip only ultra-narrow sibling tabs like "रीलें/सभी").
+            val showInlineActions = inlineActions.size < 16 &&
+                item.translated.length >= 2 &&
+                r.height() >= dp(12) &&
+                maxAvailW >= dp(88) &&
+                !(r.top < dp(140) && r.width() < dp(96))
             val extraIconW = if (showInlineActions) inlineCtrlW else 0
 
-            // Hug actual text width tightly for short rows (NO more giant blank white bars for "राजू" or "एक"!),
+            // Hug actual text width tightly for short rows (NO more giant blank bars!),
             // and allow generous wrapped width/height for multi-line paragraphs so NO long text gets clipped!
             val desiredW = if (shortSingle) {
                 (singleTextW + extraIconW).coerceIn(dp(28).coerceAtMost(maxAvailW), maxAvailW)
             } else {
-                val baseW = maxOf(r.width(), minOf(singleTextW + extraIconW, maxAvailW))
+                val baseW = maxOf(minOf(r.width(), maxAvailW), minOf(singleTextW + extraIconW, maxAvailW))
                 baseW.coerceIn(dp(64).coerceAtMost(maxAvailW), maxAvailW)
             }
 
-            // Center tightly on centered pills/buttons/headings; left-align on feed/info rows.
-            val looksCentered = shortSingle && (
-                r.width() > singleTextW + dp(48) && abs(r.centerX() - screenW / 2) <= dp(64) ||
-                    r.width() <= singleTextW + dp(20)
+            // Only center genuinely narrow centered buttons/pills — NEVER center full-width author rows like "Raju"!
+            val looksCentered = shortSingle && r.width() < (screenW * 0.55f).toInt() && (
+                (r.width() > singleTextW + dp(36) && abs(r.centerX() - screenW / 2) <= dp(72)) ||
+                    r.width() <= singleTextW + dp(16)
                 )
             val leftPx = if (looksCentered) {
-                (r.centerX() - offX - desiredW / 2).coerceIn(dp(4), (screenW - desiredW - dp(4)).coerceAtLeast(dp(4)))
+                (r.centerX() - offX - desiredW / 2).coerceIn(dp(4), (pillRowClamp - desiredW).coerceAtLeast(dp(4)))
             } else {
-                boxLeftBound.coerceIn(dp(4), (screenW - desiredW - dp(4)).coerceAtLeast(dp(4)))
+                boxLeftBound.coerceIn(dp(4), (pillRowClamp - desiredW).coerceAtLeast(dp(4)))
             }
             val targetH = r.height().coerceIn(dp(18), dp(36))
 
@@ -1197,9 +1226,9 @@ class AyXlateAccessibilityService : AccessibilityService() {
             val finalW = chipBox.measuredWidth.coerceIn(dp(26), maxAvailW)
             val estH = chipBox.measuredHeight.coerceAtLeast(targetH)
             val finalLeft = if (looksCentered) {
-                (r.centerX() - offX - finalW / 2).coerceIn(dp(4), (screenW - finalW - dp(4)).coerceAtLeast(dp(4)))
+                (r.centerX() - offX - finalW / 2).coerceIn(dp(4), (pillRowClamp - finalW).coerceAtLeast(dp(4)))
             } else {
-                leftPx.coerceIn(dp(4), (screenW - finalW - dp(4)).coerceAtLeast(dp(4)))
+                leftPx.coerceIn(dp(4), (pillRowClamp - finalW).coerceAtLeast(dp(4)))
             }
             val alignedTop = (r.centerY() - offY - estH / 2).coerceIn(dp(2), (screenH - estH - dp(2)).coerceAtLeast(dp(2)))
             val chipBounds = Rect(finalLeft, alignedTop, finalLeft + finalW, alignedTop + estH)

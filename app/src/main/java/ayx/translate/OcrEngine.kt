@@ -173,9 +173,11 @@ object OcrEngine {
                     val cr = cand.screenRect
                     val ch = cr.height().coerceAtLeast(12)
                     val hRatio = minOf(avgH, ch).toFloat() / maxOf(avgH, ch).toFloat()
-                    if (hRatio < 0.58f) continue
+                    val isDisplayHeading = maxOf(avgH, ch) >= 34
+                    if (hRatio < (if (isDisplayHeading) 0.42f else 0.58f)) continue
                     val vGap = cr.top - curRect.bottom
-                    if (vGap < -minOf(avgH, ch) * 0.45f || vGap > maxOf(avgH, ch) * 0.85f) continue
+                    val maxGapFactor = if (isDisplayHeading) 1.55f else 0.90f
+                    if (vGap < -minOf(avgH, ch) * 0.45f || vGap > maxOf(avgH, ch) * maxGapFactor) continue
                     val overlapX = minOf(curRect.right, cr.right) - maxOf(curRect.left, cr.left)
                     val minW = minOf(curRect.width(), cr.width()).coerceAtLeast(1)
                     val maxW = maxOf(curRect.width(), cr.width()).coerceAtLeast(1)
