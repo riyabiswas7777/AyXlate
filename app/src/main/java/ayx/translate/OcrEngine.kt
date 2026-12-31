@@ -72,26 +72,37 @@ object OcrEngine {
     private fun recognizeBengaliWithTesseract(
         ctx: Context,
         bitmap: Bitmap,
-        scaleX: Float,
-        scaleY: Float,
         screenW: Int,
         screenH: Int,
     ): List<OcrBlock> = synchronized(tessLock) {
         val api = ensureBengaliTess(ctx) ?: return emptyList()
         val out = ArrayList<OcrBlock>()
-        runCatching {
-            api.setImage(bitmap)
-            // Trigger layout & OCR before reading ResultIterator
+        var tessBmp: Bitmap? = null
+        var owned = false
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            // Downscale to <= 720px wide strictly for Tesseract so UI scrolling stays silky smooth!
+            if (bitmap.width > 720) {
+                val nh = (bitmap.height * (720f / bitmap.width)).toInt().coerceAtLeast(1)
+                tessBmp = Bitmap.createScaledBitmap(bitmap, 720, nh, true)
+                owned = tessBmp !== bitmap
+            } else {
+                tessBmp = bitmap
+            }
+            val tb = tessBmp ?: return emptyList()
+            val scaleX = screenW.toFloat() / tb.width.toFloat()
+            val scaleY = screenH.toFloat() / tb.height.toFloat()
+            api.setImage(tb)
             val fullText = api.getUTF8Text()
-            if (fullText.isNullOrBlank()) return@runCatching
-            val it = api.getResultIterator() ?: return@runCatching
+            if (fullText.isNullOrBlank()) return out
+            val it = api.getResultIterator() ?: return out
             try {
                 it.begin()
                 do {
                     val conf = it.confidence(TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE)
                     val box = it.getBoundingRect(TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE) ?: continue
                     val raw = it.getUTF8Text(TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE)?.trim().orEmpty()
-                    if (conf < 34f || raw.length < 2) continue
+                    if (conf < 38f || raw.length < 2) continue
                     val bnChars = raw.count { ch -> ch.code in 0x0980..0x09FF }
                     if (bnChars < 2) continue
                     val cleaned = raw
@@ -105,13 +116,17 @@ object OcrEngine {
                         (box.right * scaleX).toInt().coerceIn(0, screenW),
                         (box.bottom * scaleY).toInt().coerceIn(0, screenH),
                     )
-                    if (mapped.width() < 20 || mapped.height() < 12) continue
-                    if (mapped.top < (screenH * 0.032f).toInt()) continue
+                    if (mapped.width() < 24 || mapped.height() < 12) continue
+                    if (mapped.top < (screenH * 0.045f).toInt()) continue
                     out.add(OcrBlock(text = cleaned, screenRect = mapped))
                 } while (it.next(TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE))
             } finally {
                 runCatching { it.delete() }
             }
+        } catch (_: Throwable) {
+            // Keep UI safe on any unexpected native error
+        } finally {
+            if (owned && tessBmp != null && !tessBmp.isRecycled) tessBmp.recycle()
         }
         out
     }
@@ -207,7 +222,7 @@ object OcrEngine {
             }
             val bnJob = if (wantBn) {
                 async(Dispatchers.IO) {
-                    recognizeBengaliWithTesseract(ctx.applicationContext, bitmap, scaleX, scaleY, screenW, screenH)
+                    recognizeBengaliWithTesseract(ctx.applicationContext, bitmap, screenW, screenH)
                 }
             } else null
             Pair(mlJobs.awaitAll().filterNotNull(), bnJob?.await().orEmpty())
@@ -230,7 +245,7 @@ object OcrEngine {
                         (box.bottom * scaleY).toInt().coerceIn(0, screenH),
                     )
                     if (mapped.width() < 24 || mapped.height() < 12) continue
-                    if (mapped.top < (screenH * 0.032f).toInt()) continue
+                    if (mapped.top < (screenH * 0.045f).toInt()) continue
                     val dup = combined.any { existing ->
                         val l = maxOf(existing.screenRect.left, mapped.left)
                         val t = maxOf(existing.screenRect.top, mapped.top)
@@ -243,7 +258,7 @@ object OcrEngine {
                                 existing.screenRect.width().toFloat() * existing.screenRect.height().toFloat(),
                                 mapped.width().toFloat() * mapped.height().toFloat(),
                             )
-                            smaller > 0f && inter / smaller > 0.48f
+                            smaller > 0f && inter / smaller > 0.35f
                         }
                     }
                     if (!dup) combined.add(OcrBlock(text = txt, screenRect = mapped))

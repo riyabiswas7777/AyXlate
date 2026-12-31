@@ -79,9 +79,10 @@ object TranslateEngine {
     fun isNoiseText(raw: String): Boolean {
         val s = raw.trim()
         if (s.length < 2) return true
+        if (s.count { it.isLetter() } < 2) return true // kills "...", "•·", "15+", symbols
         if (s.startsWith("http://", true) || s.startsWith("https://", true)) return true
         if (Regex("""^\d{1,2}:\d{2}(\s?[ap]m)?$""", RegexOption.IGNORE_CASE).matches(s)) return true
-        if (Regex("""^[\d\s.,:/+\-()•]+$""").matches(s)) return true
+        if (Regex("""^[\d\s.,:/+\-()•·|]+$""").matches(s)) return true
         val lower = s.lowercase()
         if (lower in setOf("online", "typing...", "typing…", "last seen", "today", "yesterday", "read more", "see more", "message", "type a message")) {
             return true

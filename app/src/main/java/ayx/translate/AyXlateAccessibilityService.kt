@@ -103,9 +103,9 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val copyIcon: ImageView,
         val chipTxtColor: Int,
     )
-    private val hitPool = ArrayList<View>(14)
-    private val hitLpPool = ArrayList<WindowManager.LayoutParams>(14)
-    private val hitRefs = ArrayList<InlineActionRef>(14)
+    private val hitPool = ArrayList<View>(8)
+    private val hitLpPool = ArrayList<WindowManager.LayoutParams>(8)
+    private val hitRefs = ArrayList<InlineActionRef>(8)
     private var replySheet: View? = null
     private var activePkg: String = ""
     private var liveOn = false
@@ -133,6 +133,20 @@ class AyXlateAccessibilityService : AccessibilityService() {
         "com.google.android.providers.media",
         "com.google.android.apps.wellbeing",
     )
+
+    private var notifiedMissingRomanModel = false
+    private fun realScreenSize(): Pair<Int, Int> {
+        val w = wm ?: return resources.displayMetrics.widthPixels to resources.displayMetrics.heightPixels
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = w.maximumWindowMetrics.bounds
+            b.width().coerceAtLeast(1) to b.height().coerceAtLeast(1)
+        } else {
+            val dm = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            w.defaultDisplay?.getRealMetrics(dm)
+            dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
+        }
+    }
 
     private fun isIgnoredPackage(pkg: String): Boolean {
         if (pkg.isBlank() || pkg in ignoredSystemPkgs) return true
@@ -267,19 +281,19 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 lastChipSignature = ""
                 ocrAllowedThisScan = true
                 fadeOutChips(immediate = true)
-                scheduleScan(240L)
+                scheduleScan(360L)
             }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                 lastChipSignature = ""
                 ocrAllowedThisScan = true
-                scheduleScan(220L)
+                scheduleScan(260L)
             }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 if (event.isFullScreen) {
                     lastChipSignature = ""
                     ocrAllowedThisScan = true
                     fadeOutChips(immediate = true)
-                    scheduleScan(260L)
+                    scheduleScan(320L)
                 }
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
@@ -710,10 +724,13 @@ class AyXlateAccessibilityService : AccessibilityService() {
     private fun isCenteredProfileHeading(raw: String, r: Rect, screenW: Int): Boolean {
         if (raw.contains(' ') || raw.length !in 2..18) return false
         if (!raw[0].isUpperCase() || !raw.all { it.isLetter() }) return false
-        // Skip standalone centered bold profile name headings (e.g. "Raju" on Facebook profile).
-        val centered = abs(r.centerX() - screenW / 2) <= dp(72)
-        return centered && r.height() >= dp(26)
+        // Skip standalone centered profile name headings (e.g. "Raju" on Facebook profile).
+        val centered = abs(r.centerX() - screenW / 2) <= dp(80)
+        return centered && r.height() >= dp(18)
     }
+
+    private fun isTopBarIconNoise(r: Rect): Boolean =
+        r.top < dp(122) && r.width() <= dp(54) && r.height() <= dp(54)
 
     private fun overlapRatio(a: Rect, b: Rect): Float {
         val left = maxOf(a.left, b.left)
@@ -732,9 +749,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg == packageName || !AppPrefs.isAppEnabled(pkg)) return
 
-        val dm = resources.displayMetrics
-        val screenW = dm.widthPixels
-        val screenH = dm.heightPixels
+        val (screenW, screenH) = realScreenSize()
         val minY = dp(4)
         val maxY = screenH
 
@@ -759,7 +774,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 if (raw.isNotEmpty() && !shouldSkipNodeText(raw)) {
                     val tooTallContainer = ownText.isEmpty() && rect.height() > dp(280)
                     val hitsPill = pillRect != null && Rect.intersects(pillRect, rect)
-                    if (!tooTallContainer && !hitsPill &&
+                    if (!tooTallContainer && !hitsPill && !isTopBarIconNoise(rect) &&
                         rect.width() >= dp(18) && rect.height() >= dp(10) &&
                         rect.bottom > minY && rect.top < maxY && rect.right > 0 && rect.left < screenW &&
                         !isCenteredProfileHeading(raw, rect, screenW)
@@ -808,7 +823,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
             AppPrefs.ocrEnabled.value &&
             ocrAllowedThisScan &&
             !ocrBusy &&
-            (System.currentTimeMillis() - lastOcrAtMs >= 1500L)
+            (System.currentTimeMillis() - lastOcrAtMs >= 2200L)
 
         if (blocks.isEmpty() && !wantOcr) {
             lastChipSignature = ""
@@ -876,6 +891,19 @@ class AyXlateAccessibilityService : AccessibilityService() {
                                     if (src == target) return@withTimeoutOrNull null
                                     if (TranslateEngine.downloadedCodes[src] != true || TranslateEngine.downloadedCodes[target] != true) {
                                         sawPendingModelThisScan = true
+                                        if (!notifiedMissingRomanModel && (src == "bn" || src == "hi") &&
+                                            RomanTransliterator.isMostlyLatin(blk.original) &&
+                                            TranslateEngine.downloadedCodes[src] != true
+                                        ) {
+                                            notifiedMissingRomanModel = true
+                                            mainHandler.post {
+                                                Toast.makeText(
+                                                    this@AyXlateAccessibilityService,
+                                                    "Download ${TranslateEngine.labelFor(src)} (~30 MB) in Models tab for Roman text",
+                                                    Toast.LENGTH_LONG,
+                                                ).show()
+                                            }
+                                        }
                                     }
                                     val out = TranslateEngine.translate(blk.original, src, target)?.trim().orEmpty()
                                     if (out.isEmpty() || out.equals(blk.original, ignoreCase = true)) null
@@ -901,11 +929,19 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // Phase 2: merge OCR lines found inside images, cover photos & videos (only re-renders once if new lines found).
+            // Phase 2: merge OCR lines found inside images, cover photos & videos (strict dedup on REAL screen coords!).
             val ocrBlocks = ocrDeferred?.await().orEmpty()
             if (liveOn && ocrBlocks.isNotEmpty()) {
                 val freshOcr = ocrBlocks.filter { ob ->
-                    accumulated.none { ex -> overlapRatio(ex.rect, ob.rect) > 0.35f }
+                    accumulated.none { ex ->
+                        overlapRatio(ex.rect, ob.rect) > 0.25f ||
+                            (abs(ex.rect.centerY() - ob.rect.centerY()) < dp(48) &&
+                                ex.original.equals(ob.original, ignoreCase = true))
+                    } && blocks.none { b ->
+                        overlapRatio(b.rect, ob.rect) > 0.25f ||
+                            (abs(b.rect.centerY() - ob.rect.centerY()) < dp(48) &&
+                                b.original.equals(ob.original, ignoreCase = true))
+                    }
                 }
                 if (freshOcr.isNotEmpty()) {
                     val phase2 = translateList(freshOcr)
@@ -959,9 +995,9 @@ class AyXlateAccessibilityService : AccessibilityService() {
                                         val wrapped = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
                                         val copy = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
                                         wrapped?.recycle()
-                                        if (copy != null && copy.width > 1080) {
-                                            val nh = (copy.height * (1080f / copy.width)).toInt().coerceAtLeast(1)
-                                            val scaled = Bitmap.createScaledBitmap(copy, 1080, nh, true)
+                                        if (copy != null && copy.width > 900) {
+                                            val nh = (copy.height * (900f / copy.width)).toInt().coerceAtLeast(1)
+                                            val scaled = Bitmap.createScaledBitmap(copy, 900, nh, true)
                                             if (scaled !== copy) copy.recycle()
                                             scaled
                                         } else copy
@@ -992,8 +1028,15 @@ class AyXlateAccessibilityService : AccessibilityService() {
             } ?: false
             return lines.mapNotNull { ob ->
                 if (hasPill && Rect.intersects(pillRect, ob.screenRect)) return@mapNotNull null
+                if (isTopBarIconNoise(ob.screenRect)) return@mapNotNull null
+                if (ob.text.length <= 2) return@mapNotNull null
                 if (shouldSkipNodeText(ob.text)) return@mapNotNull null
-                if (existingBlocks.any { overlapRatio(it.rect, ob.screenRect) > 0.45f }) return@mapNotNull null
+                if (existingBlocks.any {
+                        overlapRatio(it.rect, ob.screenRect) > 0.25f ||
+                            (abs(it.rect.centerY() - ob.screenRect.centerY()) < dp(48) &&
+                                it.original.equals(ob.text, ignoreCase = true))
+                    }
+                ) return@mapNotNull null
                 if (isCenteredProfileHeading(ob.text, ob.screenRect, screenW)) return@mapNotNull null
                 TextBlock(
                     original = ob.text,
@@ -1017,8 +1060,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
         canvas.getLocationOnScreen(loc)
         val offX = loc[0]
         val offY = loc[1]
-        val screenW = resources.displayMetrics.widthPixels
-        val screenH = resources.displayMetrics.heightPixels
+        val (screenW, screenH) = realScreenSize()
 
         val chipBg = AppPrefs.resolvedChipBgColor()
         val chipTxt = AppPrefs.resolvedChipTextColor()
@@ -1034,45 +1076,58 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val pillRect = currentPillRect()
         val sorted = items.sortedWith(compareByDescending<TextBlock> { it.hasOwnText }.thenBy { it.rect.top }.thenBy { it.rect.left })
         val placedRects = ArrayList<Rect>(sorted.size)
-        val inlineActions = ArrayList<InlineActionRef>(14)
-        val inlineCtrlW = dp(50)
+        val placedTexts = ArrayList<Pair<Int, String>>(sorted.size)
+        val inlineActions = ArrayList<InlineActionRef>(8)
+        val inlineCtrlW = dp(48)
 
         for (item in sorted) {
             val r = item.rect
             if (pillRect != null && Rect.intersects(pillRect, r)) continue
+            if (isTopBarIconNoise(r)) continue
+            val normTxt = item.translated.trim().lowercase()
+            // Never render duplicate translated phrase in the same vertical band!
+            if (placedTexts.any { (cy, t) -> t == normTxt && abs(cy - r.centerY()) < dp(56) }) continue
+
             val padH = dp(7)
             val padV = dp(2)
             val baseSp = if (item.isLarge && item.original.length <= 26) 15.5f else 11.5f
-            val textSp = (baseSp * AppPrefs.overlayTextScale.floatValue).coerceIn(8.5f, 26f)
-            val shortSingle = item.translated.length <= 28 && r.height() <= dp(46) && !item.translated.contains('\n')
-            // Show [▶ ⧉] consistently on meaningful chips (short or long, up to 14 pooled hit targets).
-            val showInlineActions = inlineActions.size < 14 && item.translated.length >= 2 && r.height() >= dp(12)
+            val textSp = (baseSp * AppPrefs.overlayTextScale.floatValue).coerceIn(8.5f, 24f)
+            val tvTmp = TextView(this).apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp) }
+            val singleTextW = tvTmp.paint.measureText(item.translated).toInt() + padH * 2 + dp(4)
+            val shortSingle = item.translated.length <= 28 && r.height() <= dp(44) && !item.translated.contains('\n')
 
-            val boxLeftBound = (r.left - offX).coerceIn(dp(4), (screenW - dp(68)).coerceAtLeast(dp(4)))
-            val maxAvailW = (screenW - boxLeftBound - dp(4)).coerceAtLeast(dp(68))
-            val textWHint = if (shortSingle) {
-                val tvTmp = TextView(this).apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp) }
-                (tvTmp.paint.measureText(item.translated).toInt() + padH * 2 + dp(6))
-            } else {
-                r.width() + padH
-            }
-            val minCtrlTotalW = if (showInlineActions) dp(82) else dp(32)
+            // Only attach inline [▶ ⧉] when chip is a meaningful phrase with enough room
+            // (keeps tiny nav pills like "रीलें", "तस्वीरें", "आयोजन" ultra-clean with zero collision!).
+            val showInlineActions = inlineActions.size < 8 &&
+                item.translated.length >= 6 &&
+                r.width() >= dp(96) &&
+                r.height() >= dp(14)
+
+            val boxLeftBound = (r.left - offX).coerceIn(dp(4), (screenW - dp(40)).coerceAtLeast(dp(4)))
+            val maxAvailW = (screenW - boxLeftBound - dp(4)).coerceAtLeast(dp(40))
+            val extraIconW = if (showInlineActions) inlineCtrlW else 0
+
+            // Hug actual text width tightly for short rows (NO more giant blank white bars for "राजू" or "एक"!),
+            // and allow generous wrapped width/height for multi-line paragraphs so NO long text gets clipped!
             val desiredW = if (shortSingle) {
-                maxOf(r.width(), textWHint + (if (showInlineActions) inlineCtrlW else 0)).coerceIn(minCtrlTotalW.coerceAtMost(maxAvailW), maxAvailW)
+                (singleTextW + extraIconW).coerceIn(dp(28).coerceAtMost(maxAvailW), maxAvailW)
             } else {
-                maxOf(r.width(), minOf(maxAvailW, r.width() + if (showInlineActions) inlineCtrlW else padH)).coerceIn(minCtrlTotalW.coerceAtMost(maxAvailW), maxAvailW)
+                val baseW = maxOf(r.width(), minOf(singleTextW + extraIconW, maxAvailW))
+                baseW.coerceIn(dp(64).coerceAtMost(maxAvailW), maxAvailW)
             }
 
-            // Strictly in-place: NEVER push chips onto other posts or photos!
-            val leftPx = if (shortSingle && r.width() <= dp(56)) {
+            // Center tightly on centered pills/buttons/headings; left-align on feed/info rows.
+            val looksCentered = shortSingle && (
+                r.width() > singleTextW + dp(48) && abs(r.centerX() - screenW / 2) <= dp(64) ||
+                    r.width() <= singleTextW + dp(20)
+                )
+            val leftPx = if (looksCentered) {
                 (r.centerX() - offX - desiredW / 2).coerceIn(dp(4), (screenW - desiredW - dp(4)).coerceAtLeast(dp(4)))
             } else {
                 boxLeftBound.coerceIn(dp(4), (screenW - desiredW - dp(4)).coerceAtLeast(dp(4)))
             }
-            val targetH = r.height().coerceAtLeast(dp(20))
-            val topPx = (r.top - offY).coerceIn(dp(2), (screenH - targetH - dp(2)).coerceAtLeast(dp(2)))
+            val targetH = r.height().coerceIn(dp(18), dp(36))
 
-            // Measure actual chip height strictly over its own rect; skip colliding duplicates.
             val chipBox = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1093,11 +1148,16 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 if (shortSingle) {
                     maxLines = 1
                     gravity = if (showInlineActions) Gravity.CENTER_VERTICAL or Gravity.START else Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(
+                        if (showInlineActions) 0 else LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        if (showInlineActions) 1f else 0f,
+                    )
                 } else {
-                    maxLines = maxOf(1, (r.height() / dp(15)) + 1)
+                    maxLines = 8
                     gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 }
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             chipBox.addView(labelTv)
 
@@ -1131,21 +1191,27 @@ class AyXlateAccessibilityService : AccessibilityService() {
             }
 
             chipBox.measure(
-                View.MeasureSpec.makeMeasureSpec(desiredW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(desiredW, if (showInlineActions || !shortSingle) View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
             )
+            val finalW = chipBox.measuredWidth.coerceIn(dp(26), maxAvailW)
             val estH = chipBox.measuredHeight.coerceAtLeast(targetH)
-            // Vertically center directly on the source text line!
+            val finalLeft = if (looksCentered) {
+                (r.centerX() - offX - finalW / 2).coerceIn(dp(4), (screenW - finalW - dp(4)).coerceAtLeast(dp(4)))
+            } else {
+                leftPx.coerceIn(dp(4), (screenW - finalW - dp(4)).coerceAtLeast(dp(4)))
+            }
             val alignedTop = (r.centerY() - offY - estH / 2).coerceIn(dp(2), (screenH - estH - dp(2)).coerceAtLeast(dp(2)))
-            val chipBounds = Rect(leftPx, alignedTop, leftPx + desiredW, alignedTop + estH)
-            // Skip duplicate/secondary overlapping chips while keeping closely-spaced quote lines!
-            if (placedRects.any { overlapRatio(it, chipBounds) > 0.38f }) continue
+            val chipBounds = Rect(finalLeft, alignedTop, finalLeft + finalW, alignedTop + estH)
+            // Strict non-overlap: never stack chips on top of each other!
+            if (placedRects.any { overlapRatio(it, chipBounds) > 0.18f }) continue
             if (pillRect != null && Rect.intersects(pillRect, chipBounds)) continue
             placedRects.add(chipBounds)
+            placedTexts.add(r.centerY() to normTxt)
 
             if (showInlineActions && playIv != null && copyIv != null) {
                 val ctrlRight = chipBounds.right + offX - dp(2)
-                val ctrlLeft = (ctrlRight - dp(48)).coerceAtLeast(chipBounds.left + offX)
+                val ctrlLeft = (ctrlRight - dp(46)).coerceAtLeast(chipBounds.left + offX)
                 val ctrlScreen = Rect(ctrlLeft, chipBounds.top + offY, ctrlRight, chipBounds.bottom + offY)
                 if (pillRect == null || !Rect.intersects(pillRect, ctrlScreen)) {
                     inlineActions.add(InlineActionRef(item.translated, ctrlScreen, playIv, copyIv, chipTxt))
@@ -1153,10 +1219,10 @@ class AyXlateAccessibilityService : AccessibilityService() {
             }
 
             val lp = FrameLayout.LayoutParams(
-                desiredW,
+                finalW,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                leftMargin = leftPx
+                leftMargin = finalLeft
                 topMargin = alignedTop
             }
             canvas.addView(chipBox, lp)
@@ -1211,7 +1277,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
             if (i >= hitPool.size) break
             val hit = hitPool[i]
             val lp = hitLpPool[i]
-            val moved = lp.x != ref.screenRect.left || lp.y != ref.screenRect.top || lp.width != targetW || lp.height != targetH
+            val moved = abs(lp.x - ref.screenRect.left) >= 4 || abs(lp.y - ref.screenRect.top) >= 4 || abs(lp.width - targetW) >= 4 || abs(lp.height - targetH) >= 4
             if (moved) {
                 lp.x = ref.screenRect.left
                 lp.y = ref.screenRect.top

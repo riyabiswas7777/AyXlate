@@ -1410,7 +1410,7 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Text(
-                            "Other languages (AR, RU, DE, TR, TA, TE, UR, etc.) use built-in fallback automatically.",
+                            "Streams chunks as generated on-device (repeat taps play in 0ms from cache). Other languages use built-in fallback automatically.",
                             style = MaterialTheme.typography.labelSmall,
                             color = scheme.onSurfaceVariant,
                         )

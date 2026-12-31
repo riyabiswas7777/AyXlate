@@ -156,6 +156,9 @@ object VoiceManager {
         if (kReady && AppPrefs.voiceEngine.value == "neural" && kokoroTts == null) {
             scope.launch { runCatching { getOrLoadKokoro(ctx.applicationContext) } }
         }
+        if (bReady && AppPrefs.voiceEngine.value == "neural" && bnTts == null) {
+            scope.launch { runCatching { getOrLoadBn(ctx.applicationContext) } }
+        }
     }
 
     fun cleanLegacyPacks(ctx: Context): Int {
@@ -277,6 +280,7 @@ object VoiceManager {
     private fun getOrLoadKokoro(ctx: Context): OfflineTts? = synchronized(this) {
         kokoroTts?.let { return@synchronized it }
         val files = locateKokoroFiles(kokoroDir(ctx)) ?: return@synchronized null
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(4, 6)
         val cfg = OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 kokoro = OfflineTtsKokoroModelConfig(
@@ -288,7 +292,7 @@ object VoiceManager {
                     lang = "en-us",
                     lengthScale = 1.0f,
                 ),
-                numThreads = 3,
+                numThreads = threads,
                 debug = false,
                 provider = "cpu",
             ),
@@ -302,6 +306,7 @@ object VoiceManager {
     private fun getOrLoadBn(ctx: Context): OfflineTts? = synchronized(this) {
         bnTts?.let { return@synchronized it }
         val files = locateBnFiles(bnDir(ctx)) ?: return@synchronized null
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(3, 4)
         val cfg = OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 vits = OfflineTtsVitsModelConfig(
@@ -309,7 +314,7 @@ object VoiceManager {
                     tokens = files.tokens.absolutePath,
                     lengthScale = 1.0f,
                 ),
-                numThreads = 2,
+                numThreads = threads,
                 debug = false,
                 provider = "cpu",
             ),
@@ -323,30 +328,77 @@ object VoiceManager {
         val speed = AppPrefs.voiceSpeed.floatValue.coerceIn(0.6f, 1.6f)
         val sid = if (AppPrefs.voiceGender.value == "male") profile.maleSid else profile.femaleSid
         val cacheKey = "k|$normLang|$sid|${"%.1f".format(speed)}|$text"
-        val cached = pcmCache.get(cacheKey)
-        val sr: Int
-        val pcm: ShortArray
-        if (cached != null) {
-            sr = cached.first
-            pcm = cached.second
-        } else {
-            val engine = getOrLoadKokoro(ctx) ?: return false
+        pcmCache.get(cacheKey)?.let { return playPcmBlocking(text, it.first, it.second) }
+
+        val engine = getOrLoadKokoro(ctx) ?: return false
+        val sr = engine.sampleRate().takeIf { it > 0 } ?: 24000
+        val track = createStreamTrack(sr)
+        activeTrack = track
+        val collected = ArrayList<Short>()
+        var started = false
+        try {
             val genCfg = GenerationConfig(
-                silenceScale = 0.2f,
+                silenceScale = 0.18f,
                 speed = speed,
                 sid = sid,
                 extra = mapOf("lang" to profile.espeakLang),
             )
-            val audio = engine.generateWithConfig(text = text, config = genCfg)
-            val samples = audio.samples
-            sr = audio.sampleRate
-            if (samples.isEmpty() || sr <= 0) return false
-            pcm = ShortArray(samples.size) { i ->
-                (samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+            // Stream audio chunks immediately as generated so playback starts ASAP!
+            engine.generateWithConfigAndCallback(text = text, config = genCfg) { chunk ->
+                if (speakingText.value != text) return@generateWithConfigAndCallback 0
+                if (chunk.isNotEmpty()) {
+                    val buf = ShortArray(chunk.size) { i ->
+                        (chunk[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                    }
+                    if (!started) {
+                        runCatching { track.play() }
+                        started = true
+                    }
+                    runCatching { track.write(buf, 0, buf.size) }
+                    if (collected.size + buf.size <= 300_000) {
+                        for (s in buf) collected.add(s)
+                    }
+                }
+                1
             }
-            if (pcm.size <= 300_000) pcmCache.put(cacheKey, sr to pcm)
+            if (collected.isEmpty()) return false
+            if (collected.size <= 300_000) {
+                pcmCache.put(cacheKey, sr to collected.toShortArray())
+            }
+            return true
+        } finally {
+            runCatching {
+                if (started) {
+                    val waitMs = ((collected.size * 1000L) / sr).coerceIn(80L, 1200L)
+                    if (speakingText.value == text) Thread.sleep(minOf(waitMs, 350L))
+                    track.stop()
+                }
+                track.release()
+            }
+            if (activeTrack === track) activeTrack = null
         }
-        return playPcmBlocking(text, sr, pcm)
+    }
+
+    private fun createStreamTrack(sr: Int): AudioTrack {
+        val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            .coerceAtLeast(sr / 4)
+        return AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sr)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build(),
+            )
+            .setBufferSizeInBytes(minBuf)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
     }
 
     private fun speakWithBn(ctx: Context, text: String): Boolean {
@@ -536,7 +588,7 @@ object VoiceManager {
             try {
                 conn.inputStream.use { inp ->
                     FileOutputStream(dest).use { out ->
-                        val buf = ByteArray(64 * 1024)
+                        val buf = ByteArray(256 * 1024)
                         while (true) {
                             val n = inp.read(buf)
                             if (n < 0) break
@@ -561,7 +613,7 @@ object VoiceManager {
                 BZip2CompressorInputStream(bis).use { bzis ->
                     TarArchiveInputStream(bzis).use { tis ->
                         var entry = tis.nextEntry
-                        val buf = ByteArray(64 * 1024)
+                        val buf = ByteArray(256 * 1024)
                         while (entry != null) {
                             val out = File(destDir, entry.name)
                             if (!out.canonicalPath.startsWith(base) && out.canonicalPath != destDir.canonicalPath) {

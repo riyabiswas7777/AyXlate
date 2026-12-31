@@ -35,6 +35,9 @@ object RomanTransliterator {
         "ghum", "ghumabo", "uthe", "bose", "darai", "ashchi", "aschi", "bujhte", "bujte",
         "pachhi", "pacchi", "bhalo", "jaani", "jani", "janina", "jaanina", "korish", "bolish",
         "kothakar", "ki", "kire", "korechis", "korchis", "ashis", "jash", "thakis", "khais",
+        "tmi", "tmk", "amk", "amr", "tmr", "kmn", "aso", "biye", "kori", "korbe", "khawabo",
+        "khaba", "khachi", "khachhi", "shomossha", "somossha", "bekar", "palay", "paliye",
+        "amio", "tmio", "ja", "bhalobashbo", "kheye", "thakbi", "thakben", "korish", "korbi",
     )
 
     // Strong markers unique to conversational Hinglish (low collision with English).
@@ -127,6 +130,12 @@ object RomanTransliterator {
         "hoyni" to "হয়নি", "nahole" to "নাহলে", "kire" to "কিরে", "ore" to "ওরে",
         "re" to "রে", "go" to "গো", "to" to "তো", "je" to "যে", "se" to "সে",
         "ei" to "এই", "oi" to "ওই", "o" to "ও", "e" to "এ", "ke" to "কে",
+        "tmi" to "তুমি", "tmk" to "তোমাকে", "amk" to "আমাকে", "amr" to "আমার", "tmr" to "তোমার",
+        "kmn" to "কেমন", "aso" to "আছো", "biye" to "বিয়ে", "kori" to "করি", "korbe" to "করবে",
+        "khawabo" to "খাওয়াবো", "khaba" to "খাবে", "khachi" to "খাচ্ছি", "khachhi" to "খাচ্ছি",
+        "shomossha" to "সমস্যা", "somossha" to "সমস্যা", "bekar" to "বেকার",
+        "palay" to "পালিয়ে", "paliye" to "পালিয়ে", "amio" to "আমিও", "tmio" to "তুমিও",
+        "kheye" to "খেয়ে", "ja" to "যা", "korbi" to "করবি", "thakbi" to "থাকবি",
     )
 
     // High-accuracy conversational Hinglish -> Devanagari native script dictionary.
