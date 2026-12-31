@@ -238,33 +238,33 @@ object VoiceManager {
             if (loadedVoiceId != pack.id || neuralTts == null) {
                 runCatching { neuralTts?.release() }
                 neuralTts = null
-                val vits = OfflineTtsVitsModelConfig.builder()
-                    .setModel(onnx.absolutePath)
-                    .setTokens(tokens.absolutePath)
-                    .setDataDir(if (pack.needsEspeak) espeak.absolutePath else "")
-                    .setLengthScale((1.0f / AppPrefs.voiceSpeed.floatValue.coerceIn(0.6f, 1.6f)))
-                    .build()
-                val model = OfflineTtsModelConfig.builder()
-                    .setVits(vits)
-                    .setNumThreads(2)
-                    .setProvider("cpu")
-                    .setDebug(false)
-                    .build()
-                val cfg = OfflineTtsConfig.builder()
-                    .setModel(model)
-                    .setMaxNumSentences(1)
-                    .build()
-                neuralTts = OfflineTts(cfg)
+                val vits = OfflineTtsVitsModelConfig(
+                    model = onnx.absolutePath,
+                    tokens = tokens.absolutePath,
+                    dataDir = if (pack.needsEspeak) espeak.absolutePath else "",
+                    lengthScale = 1.0f,
+                )
+                val model = OfflineTtsModelConfig(
+                    vits = vits,
+                    numThreads = 2,
+                    debug = false,
+                    provider = "cpu",
+                )
+                val cfg = OfflineTtsConfig(
+                    model = model,
+                    maxNumSentences = 1,
+                )
+                neuralTts = OfflineTts(assetManager = null, config = cfg)
                 loadedVoiceId = pack.id
             }
             neuralTts
         } ?: return false
 
         val speed = AppPrefs.voiceSpeed.floatValue.coerceIn(0.6f, 1.6f)
-        val audio = engine.generate(text, 0, speed) ?: return false
+        val audio = engine.generate(text = text, sid = 0, speed = speed)
         val samples = audio.samples
         val sr = audio.sampleRate
-        if (samples == null || samples.isEmpty() || sr <= 0) return false
+        if (samples.isEmpty() || sr <= 0) return false
         if (speakingText.value != text) return true
 
         val pcm = ShortArray(samples.size) { i ->
