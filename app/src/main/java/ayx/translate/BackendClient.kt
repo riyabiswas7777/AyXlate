@@ -150,6 +150,7 @@ object BackendClient {
                 syncMin = newSync,
                 nextAdAtMs = cfg.optLong("nextAdAtMs", 0L),
                 forceLock = cfg.optBoolean("forceLock", false),
+                freeTrialMin = cfg.optInt("freeTrialMinutes", AppPrefs.freeTrialMinutes.intValue),
             )
             if (newSync != oldSync) scheduleBackgroundSync(ctx, newSync, replace = true)
         }
@@ -177,6 +178,7 @@ object BackendClient {
             put("versionCode", BuildConfig.VERSION_CODE)
             put("firstInstallTimeMs", firstInstall)
             put("localUnlockedUntilMs", AppPrefs.unlockedUntilMs.longValue)
+            put("freeTrialMinutes", AppPrefs.freeTrialMinutes.intValue)
             put("ts", ts)
             put("sig", AppGuard.hmacSha256(AppGuard.signSeed(), "$dev|$ts|$firstInstall"))
         }

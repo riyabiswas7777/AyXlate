@@ -25,6 +25,10 @@
 -dontwarn com.google.android.gms.**
 -dontwarn androidx.work.**
 
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**
+-dontwarn org.apache.commons.compress.**
+
 # Required Android manifest entrypoints only (internal guard/backend/prefs get obfuscated!)
 -keep class ayx.translate.MainActivity { *; }
 -keep class ayx.translate.AyXlateAccessibilityService { *; }

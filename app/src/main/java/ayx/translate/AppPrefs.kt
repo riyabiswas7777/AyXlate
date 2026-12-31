@@ -45,8 +45,12 @@ object AppPrefs {
     val adUrl = mutableStateOf("")
     val stepDurations = mutableStateListOf(30, 20, 30)
     val adWatchSeconds = mutableIntStateOf(80)
-    val unlockMinutes = mutableIntStateOf(60)
+    val unlockMinutes = mutableIntStateOf(90)
+    val freeTrialMinutes = mutableIntStateOf(90)
     val syncIntervalMinutes = mutableIntStateOf(60)
+    val voiceEngine = mutableStateOf("google") // "google" | "neural"
+    val selectedNeuralVoiceId = mutableStateOf("")
+    val voiceSpeed = mutableFloatStateOf(1.0f)
     val unlockedUntilMs = mutableLongStateOf(0L)
     val nextAdAfterMs = mutableLongStateOf(0L)
     val totalAdsWatched = mutableIntStateOf(0)
@@ -115,8 +119,12 @@ object AppPrefs {
         stepDurations.addAll(if (parsedSteps.isNotEmpty()) parsedSteps else listOf(30, 20, 30))
         adWatchSeconds.intValue = stepDurations.sum()
 
-        unlockMinutes.intValue = p.getInt("unlockMinutes", 60).coerceIn(5, 14400)
+        unlockMinutes.intValue = p.getInt("unlockMinutes", 90).coerceIn(5, 14400)
+        freeTrialMinutes.intValue = p.getInt("freeTrialMinutes", 90).coerceIn(5, 14400)
         syncIntervalMinutes.intValue = p.getInt("syncIntervalMinutes", 60).coerceIn(15, 1440)
+        voiceEngine.value = p.getString("voiceEngine", "google") ?: "google"
+        selectedNeuralVoiceId.value = p.getString("selectedNeuralVoiceId", "") ?: ""
+        voiceSpeed.floatValue = p.getFloat("voiceSpeed", 1.0f).coerceIn(0.6f, 1.6f)
         unlockedUntilMs.longValue = p.getLong("unlockedUntilMs", 0L)
         nextAdAfterMs.longValue = p.getLong("nextAdAfterMs", 0L)
         totalAdsWatched.intValue = p.getInt("totalAdsWatched", 0)
@@ -243,6 +251,23 @@ object AppPrefs {
         prefs?.edit()?.putString("uiLang", code)?.apply()
     }
 
+    fun setVoiceEngine(mode: String) {
+        val m = if (mode == "neural") "neural" else "google"
+        voiceEngine.value = m
+        prefs?.edit()?.putString("voiceEngine", m)?.apply()
+    }
+
+    fun setSelectedNeuralVoiceId(id: String) {
+        selectedNeuralVoiceId.value = id
+        prefs?.edit()?.putString("selectedNeuralVoiceId", id)?.apply()
+    }
+
+    fun setVoiceSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.6f, 1.6f)
+        voiceSpeed.floatValue = clamped
+        prefs?.edit()?.putFloat("voiceSpeed", clamped)?.apply()
+    }
+
     fun isTranslationUnlocked(): Boolean {
         if (!adEnabled.value) return true
         if (backendForceLock.value) return false
@@ -314,6 +339,7 @@ object AppPrefs {
         syncMin: Int,
         nextAdAtMs: Long,
         forceLock: Boolean,
+        freeTrialMin: Int = freeTrialMinutes.intValue,
     ) {
         adEnabled.value = enabled
         if (url.startsWith("https://")) adUrl.value = url
@@ -322,6 +348,7 @@ object AppPrefs {
         stepDurations.addAll(cleanSteps)
         adWatchSeconds.intValue = cleanSteps.sum()
         unlockMinutes.intValue = unlockMin.coerceIn(5, 14400)
+        freeTrialMinutes.intValue = freeTrialMin.coerceIn(5, 14400)
         syncIntervalMinutes.intValue = syncMin.coerceIn(15, 1440)
         nextAdAfterMs.longValue = nextAdAtMs
         backendForceLock.value = forceLock
@@ -331,6 +358,7 @@ object AppPrefs {
             ?.putString("stepDurations", cleanSteps.joinToString(","))
             ?.putInt("adWatchSeconds", adWatchSeconds.intValue)
             ?.putInt("unlockMinutes", unlockMinutes.intValue)
+            ?.putInt("freeTrialMinutes", freeTrialMinutes.intValue)
             ?.putInt("syncIntervalMinutes", syncIntervalMinutes.intValue)
             ?.putLong("nextAdAfterMs", nextAdAtMs)
             ?.putBoolean("backendForceLock", forceLock)

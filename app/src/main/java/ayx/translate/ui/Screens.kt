@@ -80,6 +80,11 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
+import ayx.translate.VoiceManager
+import ayx.translate.VoicePack
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -1065,17 +1070,216 @@ fun SettingsScreen(
                 }
             }
         }
-        item(key = "s_privacy") {
-            AyXlateBentoCard(
-                icon = Icons.Filled.Security,
-                title = "Privacy",
-                sub = "On-device ML Kit · Ignores passwords · Never uploads chats",
-                badgeShape = BadgeShape.COOKIE_12,
-                tone = 1,
-                spin = spin,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp),
-                onClick = { Toast.makeText(ctx, "All translations run locally on your device", Toast.LENGTH_SHORT).show() },
-            )
+        item(key = "s_bento_4") {
+            val activeVoiceLabel = if (AppPrefs.voiceEngine.value == "neural") {
+                VoiceManager.catalog.firstOrNull { it.id == AppPrefs.selectedNeuralVoiceId.value }?.voiceName ?: "Neural (Auto)"
+            } else "Google Default"
+            Row(Modifier.fillMaxWidth().height(132.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AyXlateBentoCard(
+                    icon = Icons.Filled.RecordVoiceOver,
+                    title = "Voice",
+                    sub = activeVoiceLabel,
+                    badgeShape = BadgeShape.COOKIE_9,
+                    tone = 0,
+                    spin = spin,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    onClick = {
+                        VoiceManager.refreshDownloaded(ctx)
+                        expandedCard = if (expandedCard == "voice") null else "voice"
+                    },
+                )
+                AyXlateBentoCard(
+                    icon = Icons.Filled.Security,
+                    title = "Privacy",
+                    sub = "On-device · Never uploads",
+                    badgeShape = BadgeShape.COOKIE_12,
+                    tone = 1,
+                    spin = spin,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    onClick = { Toast.makeText(ctx, "All translations run locally on your device", Toast.LENGTH_SHORT).show() },
+                )
+            }
+        }
+        if (expandedCard == "voice") {
+            item(key = "s_exp_voice") {
+                SettingsCard("Voice Playback") {
+                    val curEngine = AppPrefs.voiceEngine.value
+                    val speed = AppPrefs.voiceSpeed.floatValue
+                    val usedMb = VoiceManager.downloadedSizeMb(ctx)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("google" to "Google Default", "neural" to "Real Human Voice").forEach { (id, label) ->
+                            val sel = curEngine == id
+                            Surface(
+                                onClick = { AppPrefs.setVoiceEngine(id) },
+                                shape = CircleShape,
+                                color = if (sel) ACCENT_GREEN else scheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, if (sel) ACCENT_GREEN else scheme.onSurface.copy(alpha = 0.12f)),
+                                modifier = Modifier.weight(1f).height(42.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        label,
+                                        color = if (sel) Color(0xFF0A0D10) else scheme.onSurface,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Uses Google TTS automatically when a language's neural voice isn't downloaded yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Voice speed", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text("%.1fx".format(speed), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = ACCENT_GREEN)
+                    }
+                    Slider(
+                        value = speed,
+                        onValueChange = { AppPrefs.setVoiceSpeed(it) },
+                        valueRange = 0.6f..1.6f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                ctx.startActivity(Intent("com.android.tts.engine.INSTALL_TTS_DATA").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }.onFailure {
+                                Toast.makeText(ctx, "Google TTS voice installer not available", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Install Google HD Voices")
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Real Human Voices", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text("$usedMb MB used", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Optional offline Piper/Coqui voices (~13–103 MB each, ~500 MB full pack). Download only what you need.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    VoiceManager.catalog.forEach { vp ->
+                        val isDl = VoiceManager.downloadedIds.contains(vp.id)
+                        val isSel = AppPrefs.selectedNeuralVoiceId.value == vp.id && curEngine == "neural"
+                        val prog = VoiceManager.downloadingProgress[vp.id]
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isSel) ACCENT_GREEN.copy(alpha = 0.14f) else scheme.surfaceContainerHigh,
+                            border = BorderStroke(if (isSel) 1.4.dp else 0.7.dp, if (isSel) ACCENT_GREEN else scheme.onSurface.copy(alpha = 0.08f)),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                        ) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("${vp.langName} · ${vp.voiceName}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        Text("${vp.gender} · ~${vp.sizeMb} MB", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                                    }
+                                    if (isDl) {
+                                        val sample = when (vp.langCode) {
+                                            "hi" -> "नमस्ते, यह असली आवाज़ है"
+                                            "bn" -> "নমস্কার, এটি আসল কণ্ঠস্বর"
+                                            "ar" -> "مرحبا، هذا صوت طبيعي"
+                                            "es" -> "Hola, esta es una voz natural"
+                                            "fr" -> "Bonjour, ceci est une voix naturelle"
+                                            "de" -> "Hallo, das ist eine echte Stimme"
+                                            "ru" -> "Привет, это естественный голос"
+                                            "pt" -> "Olá, esta é uma voz natural"
+                                            "tr" -> "Merhaba, bu doğal bir ses"
+                                            "zh" -> "你好，这是自然人声"
+                                            else -> "Hello, this is a real neural voice"
+                                        }
+                                        val isPlaying = VoiceManager.isSpeaking(sample)
+                                        Surface(
+                                            onClick = {
+                                                AppPrefs.setVoiceEngine("neural")
+                                                AppPrefs.setSelectedNeuralVoiceId(vp.id)
+                                                VoiceManager.speak(ctx, sample, vp.langCode)
+                                            },
+                                            shape = CircleShape,
+                                            color = ACCENT_GREEN.copy(alpha = 0.18f),
+                                        ) {
+                                            Icon(
+                                                if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                                "sample",
+                                                tint = ACCENT_GREEN,
+                                                modifier = Modifier.padding(6.dp).size(18.dp),
+                                            )
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                AppPrefs.setVoiceEngine("neural")
+                                                AppPrefs.setSelectedNeuralVoiceId(vp.id)
+                                                Toast.makeText(ctx, "Selected ${vp.voiceName}", Toast.LENGTH_SHORT).show()
+                                            },
+                                            shape = CircleShape,
+                                            color = if (isSel) ACCENT_GREEN else scheme.surfaceContainer,
+                                        ) {
+                                            Text(
+                                                if (isSel) "Active" else "Use",
+                                                color = if (isSel) Color(0xFF0A0D10) else scheme.onSurface,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                        Icon(
+                                            Icons.Filled.DeleteOutline,
+                                            "delete",
+                                            tint = scheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp).clickable {
+                                                VoiceManager.deletePack(ctx, vp.id)
+                                                Toast.makeText(ctx, "Removed ${vp.voiceName}", Toast.LENGTH_SHORT).show()
+                                            },
+                                        )
+                                    } else if (prog != null) {
+                                        Text("${(prog * 100f).toInt()}%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ACCENT_GREEN)
+                                    } else {
+                                        Surface(
+                                            onClick = {
+                                                VoiceManager.downloadPack(ctx, vp) { _, msg ->
+                                                    Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            shape = CircleShape,
+                                            color = scheme.primary.copy(alpha = 0.16f),
+                                        ) {
+                                            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Icon(Icons.Filled.Download, null, tint = scheme.primary, modifier = Modifier.size(15.dp))
+                                                Text("Get", color = scheme.primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                                if (prog != null) {
+                                    Spacer(Modifier.height(6.dp))
+                                    LinearProgressIndicator(
+                                        progress = { prog.coerceIn(0.02f, 1f) },
+                                        color = ACCENT_GREEN,
+                                        trackColor = scheme.onSurface.copy(alpha = 0.12f),
+                                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (VoiceManager.downloadError.value.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(VoiceManager.downloadError.value, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
         }
     }
 }
@@ -1227,6 +1431,7 @@ fun AdUnlockDialog(onDismiss: () -> Unit) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("${steps.size}-Step Browser Verification ($totalSec s)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         Text("Steps: $stepsLabel  ·  Reward: +$rewardLabel", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("New install free trial: ${AppPrefs.formatDuration(AppPrefs.freeTrialMinutes.intValue)} (backend-managed)", style = MaterialTheme.typography.labelSmall, color = ACCENT_GREEN)
                     }
                 }
                 Text(

@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
         AppGuard.verify(applicationContext)
         enableEdgeToEdge()
         AppPrefs.init(applicationContext)
+        VoiceManager.refreshDownloaded(applicationContext)
         Lang.code.value = AppPrefs.uiLang.value
         BackendClient.ensureChannel(applicationContext)
         BackendClient.scheduleBackgroundSync(applicationContext, AppPrefs.syncIntervalMinutes.intValue)

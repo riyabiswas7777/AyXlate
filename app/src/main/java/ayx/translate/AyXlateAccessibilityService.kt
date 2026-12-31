@@ -96,6 +96,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
     private var pillGlyph: TextView? = null
     private var pillLp: WindowManager.LayoutParams? = null
     private var liveCanvas: FrameLayout? = null
+    private val actionPills = ArrayList<View>()
     private var replySheet: View? = null
     private var activePkg: String = ""
     private var liveOn = false
@@ -201,6 +202,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
         super.onDestroy()
         TranslateEngine.onModelDownloadStarted = null
         TranslateEngine.onModelDownloadComplete = null
+        VoiceManager.release()
         removeAllOverlays()
         scope.cancel()
         isServiceActive.value = false
@@ -554,13 +556,23 @@ class AyXlateAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun removeActionPills() {
+        val w = wm
+        for (v in actionPills) {
+            runCatching { w?.removeViewImmediate(v) }
+        }
+        actionPills.clear()
+    }
+
     private fun removeLiveCanvas() {
+        removeActionPills()
         val v = liveCanvas ?: return
         runCatching { wm?.removeView(v) }
         liveCanvas = null
     }
 
     private fun fadeOutChips() {
+        removeActionPills()
         val c = liveCanvas ?: return
         if (c.childCount == 0) return
         c.animate().cancel()
@@ -570,6 +582,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
     }
 
     private fun clearLiveChips(immediate: Boolean) {
+        removeActionPills()
         val c = liveCanvas ?: return
         c.animate().cancel()
         if (immediate) {
@@ -941,10 +954,12 @@ class AyXlateAccessibilityService : AccessibilityService() {
 
         canvas.animate().cancel()
         canvas.removeAllViews()
+        removeActionPills()
         if (animateFade) canvas.alpha = 0f else canvas.alpha = 1f
 
         val sorted = items.sortedWith(compareBy({ it.rect.top }, { it.rect.left }))
         val placedRects = ArrayList<Rect>(sorted.size)
+        val actionTargets = ArrayList<Pair<String, Rect>>()
         val gapH = dp(4)
         val gapV = dp(3)
 
@@ -1014,7 +1029,11 @@ class AyXlateAccessibilityService : AccessibilityService() {
                     topPx = (hit.bottom + gapV).coerceAtMost((screenH - estH - dp(2)).coerceAtLeast(dp(2)))
                 }
             }
-            placedRects.add(Rect(leftPx, topPx, leftPx + targetW, topPx + estH))
+            val chipBounds = Rect(leftPx, topPx, leftPx + targetW, topPx + estH)
+            placedRects.add(chipBounds)
+            if (item.translated.length >= 2) {
+                actionTargets.add(item.translated to Rect(chipBounds.left + offX, chipBounds.top + offY, chipBounds.right + offX, chipBounds.bottom + offY))
+            }
 
             val lp = FrameLayout.LayoutParams(
                 targetW,
@@ -1027,6 +1046,118 @@ class AyXlateAccessibilityService : AccessibilityService() {
         }
         if (animateFade) {
             canvas.animate().alpha(1f).setDuration(140L).start()
+        }
+        addChipActionPills(actionTargets, chipBg, chipTxt, chipStroke, screenW, screenH)
+    }
+
+    /**
+     * Adds compact touchable [Play | Copy] pill controls right beside visible translated chips
+     * (capped to 8 pills so scrolling and underlying chat taps remain 100% responsive).
+     */
+    private fun addChipActionPills(
+        targets: List<Pair<String, Rect>>,
+        chipBg: Int,
+        chipTxt: Int,
+        chipStroke: Int,
+        screenW: Int,
+        screenH: Int,
+    ) {
+        val w = wm ?: return
+        val topTargets = targets
+            .sortedByDescending { it.first.length }
+            .take(8)
+        val pillW = dp(56)
+        val pillH = dp(26)
+        val used = ArrayList<Rect>(topTargets.size)
+        for ((text, rect) in topTargets) {
+            var px = rect.right + dp(4)
+            var py = rect.top + ((rect.height() - pillH) / 2).coerceAtLeast(0)
+            if (px + pillW > screenW - dp(4)) {
+                // Chip spans near screen edge -> tuck neatly below right edge.
+                px = (rect.right - pillW).coerceIn(dp(4), (screenW - pillW - dp(4)).coerceAtLeast(dp(4)))
+                py = (rect.bottom + dp(2)).coerceAtMost((screenH - pillH - dp(8)).coerceAtLeast(dp(8)))
+            }
+            val candidate = Rect(px, py, px + pillW, py + pillH)
+            if (used.any { Rect.intersects(it, candidate) }) continue
+            used.add(candidate)
+
+            val pill = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(dp(4), dp(2), dp(4), dp(2))
+                background = GradientDrawable().apply {
+                    cornerRadius = dpF(12f)
+                    setColor(chipBg)
+                    setStroke(dp(1), chipStroke)
+                }
+                elevation = dp(4).toFloat()
+            }
+            val playIcon = ImageView(this).apply {
+                setImageResource(if (VoiceManager.isSpeaking(text)) R.drawable.ic_chip_stop else R.drawable.ic_chip_play)
+                setColorFilter(if (VoiceManager.isSpeaking(text)) Color.parseColor("#25D366") else chipTxt)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(4), dp(3), dp(4), dp(3))
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(20))
+            }
+            val copyIcon = ImageView(this).apply {
+                setImageResource(R.drawable.ic_chip_copy)
+                setColorFilter(chipTxt)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(4), dp(3), dp(4), dp(3))
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(20))
+            }
+            val divider = View(this).apply {
+                setBackgroundColor(chipStroke)
+                layoutParams = LinearLayout.LayoutParams(dp(1), dp(12))
+            }
+            playIcon.setOnClickListener {
+                val wasSpeaking = VoiceManager.isSpeaking(text)
+                if (wasSpeaking) {
+                    VoiceManager.stop()
+                    playIcon.setImageResource(R.drawable.ic_chip_play)
+                    playIcon.setColorFilter(chipTxt)
+                } else {
+                    playIcon.setImageResource(R.drawable.ic_chip_stop)
+                    playIcon.setColorFilter(Color.parseColor("#25D366"))
+                    VoiceManager.speak(this, text, AppPrefs.myLang.value) {
+                        mainHandler.post {
+                            playIcon.setImageResource(R.drawable.ic_chip_play)
+                            playIcon.setColorFilter(chipTxt)
+                        }
+                    }
+                }
+            }
+            copyIcon.setOnClickListener {
+                copyText(text)
+                copyIcon.setImageResource(R.drawable.ic_chip_check)
+                copyIcon.clearColorFilter()
+                Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+                mainHandler.postDelayed({
+                    copyIcon.setImageResource(R.drawable.ic_chip_copy)
+                    copyIcon.setColorFilter(chipTxt)
+                }, 1100L)
+            }
+            pill.addView(playIcon)
+            pill.addView(divider)
+            pill.addView(copyIcon)
+
+            val lp = WindowManager.LayoutParams(
+                pillW,
+                pillH,
+                overlayType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = px
+                y = py
+            }
+            runCatching {
+                w.addView(pill, lp)
+                actionPills.add(pill)
+            }
         }
     }
 
