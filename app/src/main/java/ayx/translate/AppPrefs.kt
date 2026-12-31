@@ -49,6 +49,7 @@ object AppPrefs {
     val freeTrialMinutes = mutableIntStateOf(90)
     val syncIntervalMinutes = mutableIntStateOf(60)
     val voiceEngine = mutableStateOf("google") // "google" | "neural"
+    val voiceGender = mutableStateOf("female") // "female" (F1 sid=0) | "male" (M1 sid=5)
     val selectedNeuralVoiceId = mutableStateOf("")
     val voiceSpeed = mutableFloatStateOf(1.0f)
     val unlockedUntilMs = mutableLongStateOf(0L)
@@ -123,6 +124,7 @@ object AppPrefs {
         freeTrialMinutes.intValue = p.getInt("freeTrialMinutes", 90).coerceIn(5, 14400)
         syncIntervalMinutes.intValue = p.getInt("syncIntervalMinutes", 60).coerceIn(15, 1440)
         voiceEngine.value = p.getString("voiceEngine", "google") ?: "google"
+        voiceGender.value = p.getString("voiceGender", "female") ?: "female"
         selectedNeuralVoiceId.value = p.getString("selectedNeuralVoiceId", "") ?: ""
         voiceSpeed.floatValue = p.getFloat("voiceSpeed", 1.0f).coerceIn(0.6f, 1.6f)
         unlockedUntilMs.longValue = p.getLong("unlockedUntilMs", 0L)
@@ -255,6 +257,12 @@ object AppPrefs {
         val m = if (mode == "neural") "neural" else "google"
         voiceEngine.value = m
         prefs?.edit()?.putString("voiceEngine", m)?.apply()
+    }
+
+    fun setVoiceGender(gender: String) {
+        val g = if (gender == "male") "male" else "female"
+        voiceGender.value = g
+        prefs?.edit()?.putString("voiceGender", g)?.apply()
     }
 
     fun setSelectedNeuralVoiceId(id: String) {

@@ -6,14 +6,14 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.LruCache
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import com.k2fsa.sherpa.onnx.GenerationConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsSupertonicModelConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,84 +28,72 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
-import java.util.zip.ZipInputStream
-
-data class VoicePack(
-    val id: String,
-    val langCode: String,
-    val langName: String,
-    val voiceName: String,
-    val gender: String,
-    val sizeMb: Int,
-    val archiveUrl: String,
-    val needsEspeak: Boolean = true,
-)
 
 /**
- * Dual-engine TTS manager for Screen Translate:
- * 1. Google Default TTS (all device languages, zero download, selectable installed voices)
- * 2. Real Human Offline Neural Voices (Piper VITS / Coqui via sherpa-onnx v1.12.40,
- *    downloaded individually by the user on demand — up to ~500 MB full multi-language catalog)
- * Always falls back cleanly to Google Default TTS if a language's neural pack isn't downloaded yet.
+ * Lite Dual Global TTS Engine:
+ * 1. Google Default TTS (0 MB, device built-in, speaks ALL device languages).
+ * 2. Supertonic 3 Global Human Voice (single 123 MB download from k2-fsa/sherpa-onnx,
+ *    built-in Female [F1, sid=0] & Male [M1, sid=5] across 31 global languages —
+ *    zero per-language downloads, zero espeak zip, PCM cache for 0ms repeat play).
+ * Seamlessly falls back to Google Default TTS for languages outside Supertonic 3
+ * (e.g. Bengali, Chinese, Tamil, Telugu, Urdu) or before the model is downloaded.
  */
 object VoiceManager {
-    private const val ESPEAK_URL =
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/espeak-ng-data.zip"
-    private const val BASE_URL =
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/"
+    const val GLOBAL_MODEL_ID = "supertonic3"
+    const val GLOBAL_MODEL_SIZE_MB = 123
+    private const val GLOBAL_MODEL_URL =
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2"
 
-    val catalog: List<VoicePack> = listOf(
-        VoicePack("en_amy", "en", "English (US)", "Amy", "Female", 20, "${BASE_URL}vits-piper-en_US-amy-medium-int8.tar.bz2"),
-        VoicePack("en_lessac", "en", "English (US)", "Lessac", "Studio", 20, "${BASE_URL}vits-piper-en_US-lessac-medium-int8.tar.bz2"),
-        VoicePack("hi_priyamvada", "hi", "Hindi (IN)", "Priyamvada", "Female", 20, "${BASE_URL}vits-piper-hi_IN-priyamvada-medium-int8.tar.bz2"),
-        VoicePack("hi_pratham", "hi", "Hindi (IN)", "Pratham", "Male", 20, "${BASE_URL}vits-piper-hi_IN-pratham-medium-int8.tar.bz2"),
-        VoicePack("bn_female", "bn", "Bengali (BD)", "Coqui Female", "Female", 103, "${BASE_URL}vits-coqui-bn-custom_female.tar.bz2", needsEspeak = false),
-        VoicePack("ar_kareem", "ar", "Arabic", "Kareem", "Male", 20, "${BASE_URL}vits-piper-ar_JO-kareem-medium-int8.tar.bz2"),
-        VoicePack("es_davefx", "es", "Spanish", "Davefx", "Male", 20, "${BASE_URL}vits-piper-es_ES-davefx-medium-int8.tar.bz2"),
-        VoicePack("fr_siwis", "fr", "French", "Siwis", "Female", 20, "${BASE_URL}vits-piper-fr_FR-siwis-medium-int8.tar.bz2"),
-        VoicePack("de_thorsten", "de", "German", "Thorsten", "Male", 20, "${BASE_URL}vits-piper-de_DE-thorsten-medium-int8.tar.bz2"),
-        VoicePack("ru_irina", "ru", "Russian", "Irina", "Female", 20, "${BASE_URL}vits-piper-ru_RU-irina-medium-int8.tar.bz2"),
-        VoicePack("pt_faber", "pt", "Portuguese (BR)", "Faber", "Male", 20, "${BASE_URL}vits-piper-pt_BR-faber-medium-int8.tar.bz2"),
-        VoicePack("it_riccardo", "it", "Italian", "Riccardo", "Male", 13, "${BASE_URL}vits-piper-it_IT-riccardo-x_low-int8.tar.bz2"),
-        VoicePack("tr_dfki", "tr", "Turkish", "DFKI", "Male", 20, "${BASE_URL}vits-piper-tr_TR-dfki-medium-int8.tar.bz2"),
-        VoicePack("id_news", "id", "Indonesian", "News TTS", "Neutral", 20, "${BASE_URL}vits-piper-id_ID-news_tts-medium-int8.tar.bz2"),
-        VoicePack("vi_vais", "vi", "Vietnamese", "Vais1000", "Female", 21, "${BASE_URL}vits-piper-vi_VN-vais1000-medium-int8.tar.bz2"),
-        VoicePack("zh_huayan", "zh", "Chinese", "Huayan", "Female", 64, "${BASE_URL}vits-piper-zh_CN-huayan-medium.tar.bz2"),
-        VoicePack("pl_gosia", "pl", "Polish", "Gosia", "Female", 20, "${BASE_URL}vits-piper-pl_PL-gosia-medium-int8.tar.bz2"),
-        VoicePack("nl_ronnie", "nl", "Dutch", "Ronnie", "Male", 20, "${BASE_URL}vits-piper-nl_NL-ronnie-medium-int8.tar.bz2"),
-        VoicePack("uk_lada", "uk", "Ukrainian", "Lada", "Female", 13, "${BASE_URL}vits-piper-uk_UA-lada-x_low-int8.tar.bz2"),
+    // Exact 31 languages supported by Supertonic 3 in sherpa-onnx v2.0.4.
+    val supportedLangs = setOf(
+        "en", "ko", "ja", "ar", "bg", "cs", "da", "de", "el", "es", "et",
+        "fi", "fr", "hi", "hr", "hu", "id", "it", "lt", "lv", "nl", "pl",
+        "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi",
     )
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var sysTts: TextToSpeech? = null
     @Volatile private var sysReady = false
-    @Volatile private var loadedVoiceId: String = ""
     @Volatile private var neuralTts: OfflineTts? = null
     @Volatile private var activeTrack: AudioTrack? = null
-    @Volatile private var appContext: Context? = null
     @Volatile private var onDoneCallback: (() -> Unit)? = null
 
-    val downloadedIds = mutableStateListOf<String>()
-    val downloadingProgress = mutableStateMapOf<String, Float>()
-    val downloadError = mutableStateOf("")
-    val speakingText = mutableStateOf("")
-    val speechSpeed = mutableFloatStateOf(1.0f)
-
-    private fun voicesRoot(ctx: Context): File = File(ctx.filesDir, "voices").apply { if (!exists()) mkdirs() }
-    private fun espeakDir(ctx: Context): File = File(voicesRoot(ctx), "espeak-ng-data")
-    private fun packDir(ctx: Context, id: String): File = File(voicesRoot(ctx), id)
-
-    fun refreshDownloaded(ctx: Context) {
-        appContext = ctx.applicationContext
-        val root = voicesRoot(ctx)
-        val found = catalog.filter { isPackReady(File(root, it.id)) }.map { it.id }
-        downloadedIds.clear()
-        downloadedIds.addAll(found)
+    // Cache synthesized PCM clips (up to 4 MB total) so re-playing the same line is 0ms!
+    private val pcmCache = object : LruCache<String, Pair<Int, ShortArray>>(2 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Pair<Int, ShortArray>): Int = value.second.size
     }
 
-    fun downloadedSizeMb(ctx: Context): Int {
-        val bytes = dirBytes(voicesRoot(ctx))
-        return (bytes / (1024L * 1024L)).toInt()
+    val globalReady = mutableStateOf(false)
+    val downloadProgress = mutableFloatStateOf(-1f) // <0 = idle, 0..1 = downloading
+    val downloadError = mutableStateOf("")
+    val speakingText = mutableStateOf("")
+    val legacySizeMb = mutableStateOf(0)
+
+    private fun voicesRoot(ctx: Context): File = File(ctx.filesDir, "voices").apply { if (!exists()) mkdirs() }
+    private fun globalDir(ctx: Context): File = File(voicesRoot(ctx), GLOBAL_MODEL_ID)
+
+    private data class SupertonicFiles(
+        val durationPredictor: File,
+        val textEncoder: File,
+        val vectorEstimator: File,
+        val vocoder: File,
+        val ttsJson: File,
+        val unicodeIndexer: File,
+        val voiceStyle: File,
+    )
+
+    private fun locateFiles(dir: File): SupertonicFiles? {
+        if (!dir.isDirectory) return null
+        val files = dir.walkTopDown().filter { it.isFile }.toList()
+        fun find(name: String): File? = files.firstOrNull { it.name == name }
+        val dp = find("duration_predictor.int8.onnx") ?: find("duration_predictor.onnx") ?: return null
+        val te = find("text_encoder.int8.onnx") ?: find("text_encoder.onnx") ?: return null
+        val ve = find("vector_estimator.int8.onnx") ?: find("vector_estimator.onnx") ?: return null
+        val vo = find("vocoder.int8.onnx") ?: find("vocoder.onnx") ?: return null
+        val tj = find("tts.json") ?: return null
+        val ui = find("unicode_indexer.bin") ?: return null
+        val vs = find("voice.bin") ?: return null
+        return SupertonicFiles(dp, te, ve, vo, tj, ui, vs)
     }
 
     private fun dirBytes(f: File): Long {
@@ -114,17 +102,32 @@ object VoiceManager {
         return f.listFiles()?.sumOf { dirBytes(it) } ?: 0L
     }
 
-    private fun findModelFiles(dir: File): Pair<File, File>? {
-        if (!dir.isDirectory) return null
-        val onnx = dir.walkTopDown().firstOrNull { it.isFile && it.name.endsWith(".onnx") } ?: return null
-        val tokens = dir.walkTopDown().firstOrNull { it.isFile && it.name == "tokens.txt" } ?: return null
-        return onnx to tokens
+    fun refreshDownloaded(ctx: Context) {
+        val ready = locateFiles(globalDir(ctx)) != null
+        globalReady.value = ready
+        val legacyBytes = voicesRoot(ctx).listFiles()
+            ?.filter { it.name != GLOBAL_MODEL_ID }
+            ?.sumOf { dirBytes(it) } ?: 0L
+        legacySizeMb.value = (legacyBytes / (1024L * 1024L)).toInt()
+        if (ready && AppPrefs.voiceEngine.value == "neural" && neuralTts == null) {
+            scope.launch { runCatching { getOrLoadEngine(ctx.applicationContext) } }
+        }
     }
 
-    private fun isPackReady(dir: File): Boolean = findModelFiles(dir) != null
+    fun cleanLegacyPacks(ctx: Context): Int {
+        val before = legacySizeMb.value
+        voicesRoot(ctx).listFiles()
+            ?.filter { it.name != GLOBAL_MODEL_ID }
+            ?.forEach { runCatching { it.deleteRecursively() } }
+        refreshDownloaded(ctx)
+        return before
+    }
+
+    fun downloadedSizeMb(ctx: Context): Int = (dirBytes(voicesRoot(ctx)) / (1024L * 1024L)).toInt()
+
+    fun isSpeaking(text: String): Boolean = speakingText.value.isNotEmpty() && speakingText.value == text
 
     fun ensureSystemTts(ctx: Context, onReady: (() -> Unit)? = null) {
-        appContext = ctx.applicationContext
         if (sysTts != null && sysReady) {
             onReady?.invoke()
             return
@@ -153,18 +156,6 @@ object VoiceManager {
         }
     }
 
-    fun activeVoiceForLang(langCode: String): VoicePack? {
-        val norm = langCode.lowercase().substringBefore("-").substringBefore("_")
-        val preferred = AppPrefs.selectedNeuralVoiceId.value
-        if (preferred.isNotBlank() && downloadedIds.contains(preferred)) {
-            val pack = catalog.firstOrNull { it.id == preferred }
-            if (pack != null && pack.langCode == norm) return pack
-        }
-        return catalog.firstOrNull { it.langCode == norm && downloadedIds.contains(it.id) }
-    }
-
-    fun isSpeaking(text: String): Boolean = speakingText.value.isNotEmpty() && speakingText.value == text
-
     fun stop() {
         speakingText.value = ""
         val cb = onDoneCallback
@@ -179,7 +170,12 @@ object VoiceManager {
         activeTrack = null
     }
 
-    fun speak(ctx: Context, text: String, langCode: String = AppPrefs.myLang.value, onDone: (() -> Unit)? = null) {
+    fun speak(
+        ctx: Context,
+        text: String,
+        langCode: String = AppPrefs.myLang.value,
+        onDone: (() -> Unit)? = null,
+    ) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         if (isSpeaking(clean)) {
@@ -188,16 +184,16 @@ object VoiceManager {
             return
         }
         stop()
-        refreshDownloaded(ctx)
+        val norm = langCode.lowercase().substringBefore("-").substringBefore("_")
         speakingText.value = clean
         onDoneCallback = onDone
-        val useNeural = AppPrefs.voiceEngine.value == "neural"
-        val pack = if (useNeural) activeVoiceForLang(langCode) else null
-        if (pack != null) {
+
+        val wantNeural = AppPrefs.voiceEngine.value == "neural" && globalReady.value && norm in supportedLangs
+        if (wantNeural) {
             scope.launch {
-                val played = runCatching { speakWithNeural(ctx.applicationContext, pack, clean) }.getOrDefault(false)
-                if (!played) {
-                    withContext(Dispatchers.Main) { speakWithGoogle(ctx.applicationContext, clean, langCode) }
+                val ok = runCatching { speakWithSupertonic(ctx.applicationContext, clean, norm) }.getOrDefault(false)
+                if (!ok) {
+                    withContext(Dispatchers.Main) { speakWithGoogle(ctx.applicationContext, clean, norm) }
                 } else {
                     if (speakingText.value == clean) speakingText.value = ""
                     val cb = onDoneCallback
@@ -206,7 +202,7 @@ object VoiceManager {
                 }
             }
         } else {
-            speakWithGoogle(ctx.applicationContext, clean, langCode)
+            speakWithGoogle(ctx.applicationContext, clean, norm)
         }
     }
 
@@ -214,62 +210,72 @@ object VoiceManager {
         val action = {
             runCatching {
                 val tts = sysTts ?: return@runCatching
-                val norm = langCode.lowercase().substringBefore("-").substringBefore("_")
-                val loc = Locale.forLanguageTag(norm)
-                tts.language = loc
+                tts.language = Locale.forLanguageTag(langCode)
                 tts.setSpeechRate(AppPrefs.voiceSpeed.floatValue.coerceIn(0.6f, 1.6f))
                 tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "st_${System.currentTimeMillis()}")
-            }.onFailure { speakingText.value = "" }
+            }.onFailure {
+                speakingText.value = ""
+                val cb = onDoneCallback
+                onDoneCallback = null
+                cb?.invoke()
+            }
         }
-        if (sysTts != null && sysReady) {
-            action()
-        } else {
-            ensureSystemTts(ctx) { action() }
-        }
+        if (sysTts != null && sysReady) action() else ensureSystemTts(ctx) { action() }
     }
 
-    private fun speakWithNeural(ctx: Context, pack: VoicePack, text: String): Boolean {
-        val dir = packDir(ctx, pack.id)
-        val (onnx, tokens) = findModelFiles(dir) ?: return false
-        val espeak = espeakDir(ctx)
-        if (pack.needsEspeak && !espeak.isDirectory) return false
+    private fun getOrLoadEngine(ctx: Context): OfflineTts? = synchronized(this) {
+        neuralTts?.let { return@synchronized it }
+        val files = locateFiles(globalDir(ctx)) ?: return@synchronized null
+        val cfg = OfflineTtsConfig(
+            model = OfflineTtsModelConfig(
+                supertonic = OfflineTtsSupertonicModelConfig(
+                    durationPredictor = files.durationPredictor.absolutePath,
+                    textEncoder = files.textEncoder.absolutePath,
+                    vectorEstimator = files.vectorEstimator.absolutePath,
+                    vocoder = files.vocoder.absolutePath,
+                    ttsJson = files.ttsJson.absolutePath,
+                    unicodeIndexer = files.unicodeIndexer.absolutePath,
+                    voiceStyle = files.voiceStyle.absolutePath,
+                ),
+                numThreads = 3,
+                debug = false,
+                provider = "cpu",
+            ),
+            maxNumSentences = 1,
+        )
+        OfflineTts(assetManager = null, config = cfg).also { neuralTts = it }
+    }
 
-        val engine = synchronized(this) {
-            if (loadedVoiceId != pack.id || neuralTts == null) {
-                runCatching { neuralTts?.release() }
-                neuralTts = null
-                val vits = OfflineTtsVitsModelConfig(
-                    model = onnx.absolutePath,
-                    tokens = tokens.absolutePath,
-                    dataDir = if (pack.needsEspeak) espeak.absolutePath else "",
-                    lengthScale = 1.0f,
-                )
-                val model = OfflineTtsModelConfig(
-                    vits = vits,
-                    numThreads = 2,
-                    debug = false,
-                    provider = "cpu",
-                )
-                val cfg = OfflineTtsConfig(
-                    model = model,
-                    maxNumSentences = 1,
-                )
-                neuralTts = OfflineTts(assetManager = null, config = cfg)
-                loadedVoiceId = pack.id
-            }
-            neuralTts
-        } ?: return false
-
+    private fun speakWithSupertonic(ctx: Context, text: String, normLang: String): Boolean {
         val speed = AppPrefs.voiceSpeed.floatValue.coerceIn(0.6f, 1.6f)
-        val audio = engine.generate(text = text, sid = 0, speed = speed)
-        val samples = audio.samples
-        val sr = audio.sampleRate
-        if (samples.isEmpty() || sr <= 0) return false
+        val sid = if (AppPrefs.voiceGender.value == "male") 5 else 0 // F1=0, M1=5
+        val cacheKey = "$normLang|$sid|${"%.1f".format(speed)}|$text"
+        val cached = pcmCache.get(cacheKey)
+        val sr: Int
+        val pcm: ShortArray
+        if (cached != null) {
+            sr = cached.first
+            pcm = cached.second
+        } else {
+            val engine = getOrLoadEngine(ctx) ?: return false
+            val genCfg = GenerationConfig(
+                silenceScale = 0.15f,
+                speed = speed,
+                sid = sid,
+                numSteps = 4, // ultra-fast on-device synthesis
+                extra = mapOf("lang" to normLang),
+            )
+            val audio = engine.generateWithConfig(text = text, config = genCfg)
+            val samples = audio.samples
+            sr = audio.sampleRate
+            if (samples.isEmpty() || sr <= 0) return false
+            pcm = ShortArray(samples.size) { i ->
+                (samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+            }
+            if (pcm.size <= 240_000) pcmCache.put(cacheKey, sr to pcm)
+        }
         if (speakingText.value != text) return true
 
-        val pcm = ShortArray(samples.size) { i ->
-            (samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
-        }
         val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
             .coerceAtLeast(pcm.size * 2)
         val track = AudioTrack.Builder()
@@ -292,10 +298,9 @@ object VoiceManager {
         activeTrack = track
         track.write(pcm, 0, pcm.size)
         track.play()
-        val durMs = (pcm.size * 1000L / sr) + 120L
-        val deadline = System.currentTimeMillis() + durMs
+        val deadline = System.currentTimeMillis() + (pcm.size * 1000L / sr) + 120L
         while (System.currentTimeMillis() < deadline && speakingText.value == text) {
-            Thread.sleep(60L)
+            Thread.sleep(50L)
         }
         runCatching {
             track.stop()
@@ -305,47 +310,39 @@ object VoiceManager {
         return true
     }
 
-    fun downloadPack(ctx: Context, pack: VoicePack, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+    fun downloadGlobalModel(ctx: Context, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
         val appCtx = ctx.applicationContext
-        if (downloadingProgress.containsKey(pack.id)) return
+        if (downloadProgress.floatValue >= 0f) return
         downloadError.value = ""
-        downloadingProgress[pack.id] = 0.02f
+        downloadProgress.floatValue = 0.02f
         scope.launch {
+            val tarTmp = File(appCtx.cacheDir, "supertonic3.tar.bz2")
             try {
-                // Step 1: Ensure shared espeak-ng-data.zip (~8.6 MB) exists once for all Piper voices.
-                if (pack.needsEspeak && !espeakDir(appCtx).isDirectory) {
-                    val zipTmp = File(appCtx.cacheDir, "espeak-ng-data.zip")
-                    downloadFile(ESPEAK_URL, zipTmp) { frac ->
-                        downloadingProgress[pack.id] = 0.02f + frac * 0.22f
-                    }
-                    unzipSafe(zipTmp, voicesRoot(appCtx))
-                    zipTmp.delete()
+                downloadFile(GLOBAL_MODEL_URL, tarTmp) { frac ->
+                    downloadProgress.floatValue = 0.02f + frac * 0.86f
                 }
-                // Step 2: Download & unpack .tar.bz2 neural voice pack.
-                val tarTmp = File(appCtx.cacheDir, "${pack.id}.tar.bz2")
-                downloadFile(pack.archiveUrl, tarTmp) { frac ->
-                    val base = if (pack.needsEspeak) 0.25f else 0.04f
-                    downloadingProgress[pack.id] = base + frac * (0.94f - base)
-                }
-                val target = packDir(appCtx, pack.id)
+                val target = globalDir(appCtx)
                 if (target.exists()) target.deleteRecursively()
                 target.mkdirs()
+                downloadProgress.floatValue = 0.90f
                 extractTarBz2Safe(tarTmp, target)
                 tarTmp.delete()
-                if (!isPackReady(target)) {
+                if (locateFiles(target) == null) {
                     target.deleteRecursively()
                     throw IllegalStateException("Voice archive incomplete")
                 }
+                downloadProgress.floatValue = 0.98f
+                runCatching { getOrLoadEngine(appCtx) }
                 withContext(Dispatchers.Main) {
-                    downloadingProgress.remove(pack.id)
+                    downloadProgress.floatValue = -1f
                     refreshDownloaded(appCtx)
                     AppPrefs.setVoiceEngine("neural")
-                    AppPrefs.setSelectedNeuralVoiceId(pack.id)
-                    onResult(true, "${pack.langName} (${pack.voiceName}) ready")
+                    onResult(true, "Global Human Voice ready (Male + Female · 31 langs)")
                 }
             } catch (e: Exception) {
+                tarTmp.delete()
                 withContext(Dispatchers.Main) {
-                    downloadingProgress.remove(pack.id)
+                    downloadProgress.floatValue = -1f
                     val msg = e.message ?: "Download failed"
                     downloadError.value = msg
                     onResult(false, msg)
@@ -354,18 +351,14 @@ object VoiceManager {
         }
     }
 
-    fun deletePack(ctx: Context, packId: String) {
-        if (loadedVoiceId == packId) {
-            synchronized(this) {
-                runCatching { neuralTts?.release() }
-                neuralTts = null
-                loadedVoiceId = ""
-            }
+    fun deleteGlobalModel(ctx: Context) {
+        synchronized(this) {
+            runCatching { neuralTts?.release() }
+            neuralTts = null
         }
-        runCatching { packDir(ctx, packId).deleteRecursively() }
-        if (AppPrefs.selectedNeuralVoiceId.value == packId) {
-            AppPrefs.setSelectedNeuralVoiceId("")
-        }
+        pcmCache.evictAll()
+        runCatching { globalDir(ctx).deleteRecursively() }
+        if (AppPrefs.voiceEngine.value == "neural") AppPrefs.setVoiceEngine("google")
         refreshDownloaded(ctx)
     }
 
@@ -395,7 +388,7 @@ object VoiceManager {
             try {
                 conn.inputStream.use { inp ->
                     FileOutputStream(dest).use { out ->
-                        val buf = ByteArray(32 * 1024)
+                        val buf = ByteArray(64 * 1024)
                         while (true) {
                             val n = inp.read(buf)
                             if (n < 0) break
@@ -413,38 +406,14 @@ object VoiceManager {
         throw IllegalStateException("Too many redirects")
     }
 
-    private fun unzipSafe(zipFile: File, destDir: File) {
-        val base = destDir.canonicalPath + File.separator
-        ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
-            var entry = zis.nextEntry
-            val buf = ByteArray(32 * 1024)
-            while (entry != null) {
-                val out = File(destDir, entry.name)
-                if (!out.canonicalPath.startsWith(base) && out.canonicalPath != destDir.canonicalPath) {
-                    throw SecurityException("Blocked zip path")
-                }
-                if (entry.isDirectory) out.mkdirs()
-                else {
-                    out.parentFile?.mkdirs()
-                    FileOutputStream(out).use { fos ->
-                        var n = zis.read(buf)
-                        while (n >= 0) { fos.write(buf, 0, n); n = zis.read(buf) }
-                    }
-                }
-                zis.closeEntry()
-                entry = zis.nextEntry
-            }
-        }
-    }
-
     private fun extractTarBz2Safe(tarBz2: File, destDir: File) {
         val base = destDir.canonicalPath + File.separator
         FileInputStream(tarBz2).use { fis ->
-            BufferedInputStream(fis).use { bis ->
+            BufferedInputStream(fis, 64 * 1024).use { bis ->
                 BZip2CompressorInputStream(bis).use { bzis ->
                     TarArchiveInputStream(bzis).use { tis ->
-                        var entry = tis.nextTarEntry
-                        val buf = ByteArray(32 * 1024)
+                        var entry = tis.nextEntry
+                        val buf = ByteArray(64 * 1024)
                         while (entry != null) {
                             val out = File(destDir, entry.name)
                             if (!out.canonicalPath.startsWith(base) && out.canonicalPath != destDir.canonicalPath) {
@@ -458,7 +427,7 @@ object VoiceManager {
                                     while (n >= 0) { fos.write(buf, 0, n); n = tis.read(buf) }
                                 }
                             }
-                            entry = tis.nextTarEntry
+                            entry = tis.nextEntry
                         }
                     }
                 }
@@ -468,13 +437,13 @@ object VoiceManager {
 
     fun release() {
         stop()
+        pcmCache.evictAll()
         runCatching { sysTts?.shutdown() }
         sysTts = null
         sysReady = false
         synchronized(this) {
             runCatching { neuralTts?.release() }
             neuralTts = null
-            loadedVoiceId = ""
         }
     }
 }

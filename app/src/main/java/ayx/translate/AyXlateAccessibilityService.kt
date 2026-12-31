@@ -96,7 +96,16 @@ class AyXlateAccessibilityService : AccessibilityService() {
     private var pillGlyph: TextView? = null
     private var pillLp: WindowManager.LayoutParams? = null
     private var liveCanvas: FrameLayout? = null
-    private val actionPills = ArrayList<View>()
+    private data class InlineActionRef(
+        val text: String,
+        val screenRect: Rect,
+        val playIcon: ImageView,
+        val copyIcon: ImageView,
+        val chipTxtColor: Int,
+    )
+    private val hitPool = ArrayList<View>(6)
+    private val hitLpPool = ArrayList<WindowManager.LayoutParams>(6)
+    private val hitRefs = ArrayList<InlineActionRef>(6)
     private var replySheet: View? = null
     private var activePkg: String = ""
     private var liveOn = false
@@ -275,27 +284,27 @@ class AyXlateAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 lastChipSignature = ""
                 ocrAllowedThisScan = true
-                fadeOutChips()
-                scheduleScan(180L)
+                fadeOutChips(immediate = true)
+                scheduleScan(240L)
             }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                 lastChipSignature = ""
                 ocrAllowedThisScan = true
-                scheduleScan(180L)
+                scheduleScan(220L)
             }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 if (event.isFullScreen) {
                     lastChipSignature = ""
                     ocrAllowedThisScan = true
-                    fadeOutChips()
-                    scheduleScan(220L)
+                    fadeOutChips(immediate = true)
+                    scheduleScan(260L)
                 }
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                // Never cancel an in-flight translation wave on Facebook's animated content ticks!
+                // Never cancel an in-flight translation wave on animated content ticks!
                 if (scanJob?.isActive != true) {
                     ocrAllowedThisScan = false
-                    scheduleScan(450L)
+                    scheduleScan(550L)
                 }
             }
         }
@@ -556,42 +565,58 @@ class AyXlateAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun removeActionPills() {
+    private fun hideHitTargets() {
+        hitRefs.clear()
+        for (v in hitPool) {
+            if (v.visibility != View.GONE) v.visibility = View.GONE
+        }
+    }
+
+    private fun destroyHitPool() {
+        hitRefs.clear()
         val w = wm
-        for (v in actionPills) {
+        for (v in hitPool) {
             runCatching { w?.removeViewImmediate(v) }
         }
-        actionPills.clear()
+        hitPool.clear()
+        hitLpPool.clear()
     }
 
     private fun removeLiveCanvas() {
-        removeActionPills()
+        destroyHitPool()
         val v = liveCanvas ?: return
         runCatching { wm?.removeView(v) }
         liveCanvas = null
     }
 
-    private fun fadeOutChips() {
-        removeActionPills()
+    private fun fadeOutChips(immediate: Boolean = false) {
+        hideHitTargets()
         val c = liveCanvas ?: return
-        if (c.childCount == 0) return
+        if (c.childCount == 0 && c.visibility != View.VISIBLE) return
         c.animate().cancel()
-        c.animate().alpha(0f).setDuration(110L).withEndAction {
+        if (immediate) {
+            c.visibility = View.INVISIBLE
+            c.alpha = 0f
+            return
+        }
+        c.animate().alpha(0f).setDuration(90L).withEndAction {
             c.removeAllViews()
         }.start()
     }
 
     private fun clearLiveChips(immediate: Boolean) {
-        removeActionPills()
+        hideHitTargets()
         val c = liveCanvas ?: return
         c.animate().cancel()
         if (immediate) {
             c.removeAllViews()
             c.alpha = 1f
+            c.visibility = View.VISIBLE
         } else {
-            c.animate().alpha(0f).setDuration(160L).withEndAction {
+            c.animate().alpha(0f).setDuration(130L).withEndAction {
                 c.removeAllViews()
                 c.alpha = 1f
+                c.visibility = View.VISIBLE
             }.start()
         }
     }
@@ -607,18 +632,37 @@ class AyXlateAccessibilityService : AccessibilityService() {
         "back", "search", "camera", "menu", "home", "notifications", "notification",
         "profile picture", "cover photo", "navigate up", "more options", "close",
         "add", "double tap to activate", "edit", "share", "like", "comment",
+        "mute", "unmute", "mute audio", "mute sound", "sound on", "sound off",
+        "audio on", "audio off", "write a comment", "write a comment...", "write a comment…",
+        "add a comment", "add a comment...", "type a message", "search facebook",
+        "like button", "reply button", "comment button", "share button",
     )
 
     private val talkBackSkipPhrases = listOf(
         "profile picture", "profile photo", "cover photo",
         "more for ", "more options", "comment on ", "share post",
-        "react to ", "double tap", "double-tap", "press and hold",
-        "to react", "to activate", "reply to ", "go to profile", "view profile",
+        "react to ", "double tap", "double-tap", "tap and hold", "press and hold",
+        "to react", "reaction tray", "change reaction", "reactions:", "reaction:",
+        "to activate", "reply to ", "go to profile", "view profile",
         "open menu", "like button", "share button", "reply button", "comment button",
         "send button", "close button", "more button", ", button", " button.", " button,",
         "sticker,", "avatar is ", "unseen story", "'s story", ", story,", "story, active",
-        "mute audio", "unmute", "send a gift", "shared with:",
+        "mute audio", "mute sound", "unmute", "sound on", "sound off", "audio on", "audio off",
+        "play video", "pause video", "send a gift", "shared with:", "may be an image",
+        "open photo", "open video", "write a comment", "add a comment", "view comments",
+        "double tap and hold", "to show reaction",
     )
+
+    private fun normalizeForFilter(s: String): String =
+        s.replace('\u00A0', ' ')
+            .replace('\u2010', '-')
+            .replace('\u2011', '-')
+            .replace('\u2012', '-')
+            .replace('\u2013', '-')
+            .replace('\u2014', '-')
+            .replace('\u2015', '-')
+            .lowercase()
+            .trim()
 
     private val activeAgoRe = Regex("""active\s+\d+\s*(m|h|d|min|mins|minute|minutes|hr|hrs|hour|hours|day|days)\s+ago""", RegexOption.IGNORE_CASE)
 
@@ -637,30 +681,42 @@ class AyXlateAccessibilityService : AccessibilityService() {
     private fun cleanTalkBackDescription(desc: String, r: Rect): String? {
         val d = desc.trim()
         if (d.isEmpty()) return null
-        val lower = d.lowercase()
-        // Never chip top-bar nav icons that have no visible text
+        val lower = normalizeForFilter(d)
+        // Never chip top-bar nav icons or small action buttons carrying verbose TalkBack hints.
         if (r.top < dp(122) && lower.contains("tab ") && lower.contains(" of ")) return null
+        if (r.width() <= dp(48) && r.height() <= dp(48) && d.length > 18) return null
         if (talkBackSkipPhrases.any { lower.contains(it) }) return null
-        if (activeAgoRe.containsMatchIn(d)) return null
+        if (activeAgoRe.containsMatchIn(lower)) return null
         if (lower.endsWith(" button") || (lower.startsWith("open ") && lower.contains("story"))) return null
-        if (Regex("""^tab\s+\d+""", RegexOption.IGNORE_CASE).containsMatchIn(d)) return null
+        if (Regex("""^tab\s+\d+""", RegexOption.IGNORE_CASE).containsMatchIn(lower)) return null
         val stripped = d
             .replace(tabPosSuffixRe, "")
             .replace(selectedSuffixRe, "")
             .trim()
-        if (stripped.length <= 2 || stripped.lowercase() in uiNoiseDescriptions) return null
+        val normStripped = normalizeForFilter(stripped)
+        if (stripped.length <= 2 || normStripped in uiNoiseDescriptions) return null
         return stripped
     }
 
     private fun shouldSkipNodeText(s: String): Boolean {
         if (TranslateEngine.isNoiseText(s)) return true
         if (s.length <= 2) return true
-        val lower = s.lowercase()
-        if (lower in uiNoiseDescriptions || lower.startsWith("double tap to")) return true
+        val lower = normalizeForFilter(s)
+        if (lower in uiNoiseDescriptions || lower.startsWith("double tap")) return true
+        if (talkBackSkipPhrases.any { lower.contains(it) }) return true
+        if (activeAgoRe.containsMatchIn(lower)) return true
         if (isNameFollowRow(s)) return true
         if (s.startsWith("@") && !s.contains(' ')) return true
         if (Regex("""^[A-Za-z0-9._-]+$""").matches(s) && s.contains('.')) return true
         return false
+    }
+
+    private fun currentPillRect(): Rect? {
+        val pv = pillView ?: return null
+        if (pv.width <= 0 || pv.visibility != View.VISIBLE) return null
+        val loc = IntArray(2)
+        pv.getLocationOnScreen(loc)
+        return Rect(loc[0] - dp(6), loc[1] - dp(6), loc[0] + pv.width + dp(6), loc[1] + pv.height + dp(6))
     }
 
     private fun isCenteredProfileHeading(raw: String, r: Rect, screenW: Int): Boolean {
@@ -697,21 +753,25 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val rawBlocks = ArrayList<TextBlock>()
         val seenKey = HashSet<String>()
         val rect = Rect()
+        val pillRect = currentPillRect()
 
         // Unlimited visible-screen traversal (no node/block count caps — depth guard only prevents infinite cycles).
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 80) return
             if (node.isVisibleToUser && !node.isPassword && !node.isEditable) {
                 node.getBoundsInScreen(rect)
+                val cls = node.className?.toString().orEmpty()
                 val ownText = node.text?.takeIf { it.isNotBlank() }?.toString()?.trim().orEmpty()
-                val descText = if (ownText.isEmpty() && node.childCount <= 6) {
+                val isIconWidget = cls.contains("ImageButton") || cls.contains("Switch") || cls.contains("CheckBox")
+                val descText = if (ownText.isEmpty() && !isIconWidget && node.childCount <= 4) {
                     val rawDesc = node.contentDescription?.takeIf { it.isNotBlank() }?.toString()?.trim().orEmpty()
                     cleanTalkBackDescription(rawDesc, rect).orEmpty()
                 } else ""
                 val raw = ownText.ifEmpty { descText }
                 if (raw.isNotEmpty() && !shouldSkipNodeText(raw)) {
-                    val tooTallContainer = ownText.isEmpty() && rect.height() > dp(320)
-                    if (!tooTallContainer &&
+                    val tooTallContainer = ownText.isEmpty() && rect.height() > dp(280)
+                    val hitsPill = pillRect != null && Rect.intersects(pillRect, rect)
+                    if (!tooTallContainer && !hitsPill &&
                         rect.width() >= dp(18) && rect.height() >= dp(10) &&
                         rect.bottom > minY && rect.top < maxY && rect.right > 0 && rect.left < screenW &&
                         !isCenteredProfileHeading(raw, rect, screenW)
@@ -738,15 +798,21 @@ class AyXlateAccessibilityService : AccessibilityService() {
         }
         walk(root, 0)
 
-        // Unlimited blocks: keep every unique visible line (only deduplicate overlapping parent/fragment rects).
+        // Strict deduplication: keep exact single best node per visual text box (kills double/stacked chips!).
         val blocks = ArrayList<TextBlock>(rawBlocks.size)
         val prioritized = rawBlocks.sortedWith(
-            compareByDescending<TextBlock> { it.hasOwnText && it.rect.height() <= dp(56) }
-                .thenByDescending { if (it.hasOwnText && it.rect.height() <= dp(56)) it.original.length else 0 }
+            compareByDescending<TextBlock> { it.hasOwnText && it.rect.height() <= dp(120) }
+                .thenByDescending { if (it.hasOwnText) it.original.length else 0 }
                 .thenBy { it.rect.width().toLong() * it.rect.height().toLong() },
         )
         for (candidate in prioritized) {
-            val collides = blocks.any { existing -> overlapRatio(existing.rect, candidate.rect) > 0.78f }
+            val collides = blocks.any { existing ->
+                val ov = overlapRatio(existing.rect, candidate.rect)
+                ov > 0.45f || (ov > 0.28f && (
+                    existing.original.contains(candidate.original, ignoreCase = true) ||
+                        candidate.original.contains(existing.original, ignoreCase = true)
+                    ))
+            }
             if (!collides) blocks.add(candidate)
         }
 
@@ -754,7 +820,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
             AppPrefs.ocrEnabled.value &&
             ocrAllowedThisScan &&
             !ocrBusy &&
-            (System.currentTimeMillis() - lastOcrAtMs >= 1150L)
+            (System.currentTimeMillis() - lastOcrAtMs >= 1500L)
 
         if (blocks.isEmpty() && !wantOcr) {
             lastChipSignature = ""
@@ -787,15 +853,15 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 async { captureAndRecognizeScreenText(screenW, screenH, allBlocks) }
             } else null
 
-            suspend fun translateBatch(list: List<TextBlock>, animateFirst: Boolean) {
-                var firstWave = animateFirst
+            suspend fun translateList(list: List<TextBlock>): List<TextBlock> {
                 val ordered = list.sortedWith(compareBy({ it.rect.top }, { it.rect.left }))
-                for (chunk in ordered.chunked(16)) {
-                    if (!liveOn) return
+                val results = ArrayList<TextBlock>(ordered.size)
+                for (chunk in ordered.chunked(24)) {
+                    if (!liveOn) return results
                     val wave = withContext(Dispatchers.Default) {
                         chunk.map { blk ->
                             async {
-                                withTimeoutOrNull(2800L) {
+                                withTimeoutOrNull(2500L) {
                                     val detected = if (auto || partner == "auto") {
                                         TranslateEngine.detectLanguage(blk.original) ?: TranslateEngine.inferScriptLang(blk.original)
                                     } else null
@@ -825,26 +891,40 @@ class AyXlateAccessibilityService : AccessibilityService() {
                             }
                         }.awaitAll().filterNotNull()
                     }
-                    if (!liveOn) return
-                    if (wave.isNotEmpty()) {
-                        accumulated.addAll(wave)
-                        val sig = accumulated.joinToString("\n") { "${it.rect.left},${it.rect.top}:${it.translated}" }
-                        if (sig != lastChipSignature || (liveCanvas?.childCount ?: 0) == 0) {
-                            lastChipSignature = sig
-                            renderLiveChips(accumulated.toList(), animateFade = firstWave)
-                            firstWave = false
-                        }
-                    }
+                    results.addAll(wave)
+                }
+                return results
+            }
+
+            // Phase 1: fast AccessibilityNodeInfo scan -> ONE smooth render pass (zero chunk thrashing/lag!).
+            val phase1 = translateList(blocks)
+            if (!liveOn) return@launch
+            if (phase1.isNotEmpty()) {
+                accumulated.addAll(phase1)
+                val sig = accumulated.joinToString("\n") { "${it.rect.left},${it.rect.top}:${it.translated}" }
+                if (sig != lastChipSignature || (liveCanvas?.childCount ?: 0) == 0) {
+                    lastChipSignature = sig
+                    renderLiveChips(accumulated.toList(), animateFade = true)
                 }
             }
 
-            // Phase 1: fast AccessibilityNodeInfo scan (labels, captions, bios, comments).
-            translateBatch(blocks, animateFirst = true)
-
-            // Phase 2: merge OCR lines found inside images, cover photos, memes & videos!
+            // Phase 2: merge OCR lines found inside images, cover photos & videos (only re-renders once if new lines found).
             val ocrBlocks = ocrDeferred?.await().orEmpty()
             if (liveOn && ocrBlocks.isNotEmpty()) {
-                translateBatch(ocrBlocks, animateFirst = accumulated.isEmpty())
+                val freshOcr = ocrBlocks.filter { ob ->
+                    accumulated.none { ex -> overlapRatio(ex.rect, ob.rect) > 0.35f }
+                }
+                if (freshOcr.isNotEmpty()) {
+                    val phase2 = translateList(freshOcr)
+                    if (liveOn && phase2.isNotEmpty()) {
+                        accumulated.addAll(phase2)
+                        val sig = accumulated.joinToString("\n") { "${it.rect.left},${it.rect.top}:${it.translated}" }
+                        if (sig != lastChipSignature) {
+                            lastChipSignature = sig
+                            renderLiveChips(accumulated.toList(), animateFade = phase1.isEmpty())
+                        }
+                    }
+                }
             }
 
             if (liveOn && accumulated.isEmpty() && partner == "auto" && !sawPendingModelThisScan && !emptyAutoHintShownThisToggle) {
@@ -886,9 +966,9 @@ class AyXlateAccessibilityService : AccessibilityService() {
                                         val wrapped = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
                                         val copy = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
                                         wrapped?.recycle()
-                                        if (copy != null && copy.width > 720) {
-                                            val nh = (copy.height * (720f / copy.width)).toInt().coerceAtLeast(1)
-                                            val scaled = Bitmap.createScaledBitmap(copy, 720, nh, true)
+                                        if (copy != null && copy.width > 640) {
+                                            val nh = (copy.height * (640f / copy.width)).toInt().coerceAtLeast(1)
+                                            val scaled = Bitmap.createScaledBitmap(copy, 640, nh, true)
                                             if (scaled !== copy) copy.recycle()
                                             scaled
                                         } else copy
@@ -954,210 +1034,227 @@ class AyXlateAccessibilityService : AccessibilityService() {
 
         canvas.animate().cancel()
         canvas.removeAllViews()
-        removeActionPills()
+        canvas.visibility = View.VISIBLE
+        hideHitTargets()
         if (animateFade) canvas.alpha = 0f else canvas.alpha = 1f
 
-        val sorted = items.sortedWith(compareBy({ it.rect.top }, { it.rect.left }))
+        val pillRect = currentPillRect()
+        val sorted = items.sortedWith(compareByDescending<TextBlock> { it.hasOwnText }.thenBy { it.rect.top }.thenBy { it.rect.left })
         val placedRects = ArrayList<Rect>(sorted.size)
-        val actionTargets = ArrayList<Pair<String, Rect>>()
-        val gapH = dp(4)
-        val gapV = dp(3)
+        val inlineActions = ArrayList<InlineActionRef>(6)
+        val inlineCtrlW = dp(52)
 
         for (item in sorted) {
             val r = item.rect
+            if (pillRect != null && Rect.intersects(pillRect, r)) continue
             val padH = dp(7)
             val padV = dp(2)
-            val maxRowW = (screenW - dp(8)).coerceAtLeast(dp(64))
-            val shortSingle = item.translated.length <= 26 && r.height() <= dp(46) && !item.translated.contains('\n')
-            val baseSp = if (item.isLarge && item.original.length <= 26) 16.5f else 12f
-            val textSp = (baseSp * AppPrefs.overlayTextScale.floatValue).coerceIn(8.5f, 30f)
-            val chip = TextView(this).apply {
-                text = item.translated
-                setTextColor(chipTxt)
+            val baseSp = if (item.isLarge && item.original.length <= 26) 15.5f else 11.5f
+            val textSp = (baseSp * AppPrefs.overlayTextScale.floatValue).coerceIn(8.5f, 26f)
+            val shortSingle = item.translated.length <= 26 && r.height() <= dp(44) && !item.translated.contains('\n')
+            val showInlineActions = inlineActions.size < 6 && item.translated.length >= 10 && r.width() >= dp(125) && r.height() >= dp(16)
+
+            val boxLeftBound = (r.left - offX).coerceIn(dp(4), (screenW - dp(36)).coerceAtLeast(dp(4)))
+            val maxAvailW = (screenW - boxLeftBound - dp(4)).coerceAtLeast(dp(36))
+            val textWHint = if (shortSingle) {
+                val tvTmp = TextView(this).apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp) }
+                (tvTmp.paint.measureText(item.translated).toInt() + padH * 2 + dp(4))
+            } else {
+                r.width() + padH
+            }
+            val desiredW = if (shortSingle) {
+                maxOf(r.width(), textWHint + (if (showInlineActions) inlineCtrlW else 0)).coerceIn(dp(32), maxAvailW)
+            } else {
+                maxOf(r.width(), minOf(maxAvailW, r.width() + if (showInlineActions) inlineCtrlW else padH)).coerceIn(dp(56), maxAvailW)
+            }
+
+            // Strictly in-place: NEVER push chips onto other posts or photos!
+            val leftPx = if (shortSingle && r.width() <= dp(56)) {
+                (r.centerX() - offX - desiredW / 2).coerceIn(dp(4), (screenW - desiredW - dp(4)).coerceAtLeast(dp(4)))
+            } else {
+                boxLeftBound.coerceIn(dp(4), (screenW - desiredW - dp(4)).coerceAtLeast(dp(4)))
+            }
+            val targetH = r.height().coerceAtLeast(dp(20))
+            val topPx = (r.top - offY).coerceIn(dp(2), (screenH - targetH - dp(2)).coerceAtLeast(dp(2)))
+
+            // Measure actual chip height strictly over its own rect; skip colliding duplicates.
+            val chipBox = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
                 background = GradientDrawable().apply {
-                    cornerRadius = dpF(10f)
+                    cornerRadius = dpF(9f)
                     setColor(chipBg)
                     setStroke(dp(1), chipStroke)
                 }
-                setPadding(padH, padV, padH, padV)
-                minimumHeight = r.height().coerceAtLeast(dp(20))
+                setPadding(padH, padV, if (showInlineActions) dp(4) else padH, padV)
+                minimumHeight = targetH
+            }
+            val labelTv = TextView(this).apply {
+                text = item.translated
+                setTextColor(chipTxt)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp)
                 typeface = Typeface.create(Typeface.DEFAULT, if (item.isLarge && item.original.length <= 26) Typeface.BOLD else Typeface.NORMAL)
                 ellipsize = TextUtils.TruncateAt.END
-                elevation = dp(2).toFloat()
-            }
-            val measuredW = (chip.paint.measureText(item.translated).toInt() + padH * 2 + dp(6))
-            val targetW: Int
-            var leftPx: Int
-            if (shortSingle) {
-                targetW = if (r.width() > dp(56)) {
-                    maxOf(measuredW, r.width() + padH).coerceIn(dp(38), maxRowW)
+                if (shortSingle) {
+                    maxLines = 1
+                    gravity = if (showInlineActions) Gravity.CENTER_VERTICAL or Gravity.START else Gravity.CENTER
                 } else {
-                    measuredW.coerceIn(dp(38), maxRowW)
+                    maxLines = maxOf(1, (r.height() / dp(15)) + 1)
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.START
                 }
-                chip.maxLines = 1
-                chip.gravity = Gravity.CENTER
-                leftPx = if (r.width() <= dp(56)) {
-                    (r.centerX() - offX - targetW / 2)
-                } else {
-                    (r.left - offX - padH / 2)
-                }.coerceIn(dp(4), (screenW - targetW - dp(4)).coerceAtLeast(dp(4)))
-            } else {
-                val availW = (screenW - (r.left - offX) - dp(6)).coerceAtLeast(dp(64))
-                targetW = maxOf(r.width() + padH * 2, minOf(measuredW, availW)).coerceIn(dp(64), availW)
-                chip.maxLines = maxOf(2, (r.height() / dp(15)) + 2)
-                chip.gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                leftPx = (r.left - offX - padH / 2).coerceIn(dp(4), (screenW - targetW - dp(4)).coerceAtLeast(dp(4)))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            var topPx = (r.top - offY - padV).coerceAtLeast(dp(2))
+            chipBox.addView(labelTv)
 
-            // Measure exact rendered chip height for 2D collision avoidance!
-            chip.measure(
-                View.MeasureSpec.makeMeasureSpec(targetW, View.MeasureSpec.EXACTLY),
+            var playIv: ImageView? = null
+            var copyIv: ImageView? = null
+            if (showInlineActions) {
+                val div = View(this).apply {
+                    setBackgroundColor(chipStroke)
+                    layoutParams = LinearLayout.LayoutParams(dp(1), dp(14)).apply {
+                        marginStart = dp(4)
+                        marginEnd = dp(3)
+                    }
+                }
+                playIv = ImageView(this).apply {
+                    setImageResource(if (VoiceManager.isSpeaking(item.translated)) R.drawable.ic_chip_stop else R.drawable.ic_chip_play)
+                    setColorFilter(if (VoiceManager.isSpeaking(item.translated)) Color.parseColor("#25D366") else chipTxt)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setPadding(dp(3), dp(3), dp(3), dp(3))
+                    layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+                }
+                copyIv = ImageView(this).apply {
+                    setImageResource(R.drawable.ic_chip_copy)
+                    setColorFilter(chipTxt)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setPadding(dp(3), dp(3), dp(3), dp(3))
+                    layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+                }
+                chipBox.addView(div)
+                chipBox.addView(playIv)
+                chipBox.addView(copyIv)
+            }
+
+            chipBox.measure(
+                View.MeasureSpec.makeMeasureSpec(desiredW, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
             )
-            val estH = chip.measuredHeight.coerceAtLeast(dp(22))
-
-            // Shift side-by-side first (if space on right), otherwise nudge cleanly down — ZERO stacked overlaps!
-            for (pass in 0 until 8) {
-                val cur = Rect(leftPx, topPx, leftPx + targetW, topPx + estH)
-                val hit = placedRects.firstOrNull { Rect.intersects(it, cur) } ?: break
-                val tryRight = hit.right + gapH
-                if (tryRight + targetW <= screenW - dp(4)) {
-                    leftPx = tryRight
-                } else {
-                    topPx = (hit.bottom + gapV).coerceAtMost((screenH - estH - dp(2)).coerceAtLeast(dp(2)))
-                }
-            }
-            val chipBounds = Rect(leftPx, topPx, leftPx + targetW, topPx + estH)
+            val estH = chipBox.measuredHeight.coerceAtLeast(targetH)
+            // Vertically center directly on the source text line!
+            val alignedTop = (r.centerY() - offY - estH / 2).coerceIn(dp(2), (screenH - estH - dp(2)).coerceAtLeast(dp(2)))
+            val chipBounds = Rect(leftPx, alignedTop, leftPx + desiredW, alignedTop + estH)
+            // Skip duplicate/secondary overlapping chips instead of pushing them onto wrong lines/photos!
+            if (placedRects.any { overlapRatio(it, chipBounds) > 0.22f }) continue
+            if (pillRect != null && Rect.intersects(pillRect, chipBounds)) continue
             placedRects.add(chipBounds)
-            if (item.translated.length >= 2) {
-                actionTargets.add(item.translated to Rect(chipBounds.left + offX, chipBounds.top + offY, chipBounds.right + offX, chipBounds.bottom + offY))
+
+            if (showInlineActions && playIv != null && copyIv != null) {
+                val ctrlRight = chipBounds.right + offX - dp(2)
+                val ctrlLeft = (ctrlRight - dp(48)).coerceAtLeast(chipBounds.left + offX)
+                val ctrlScreen = Rect(ctrlLeft, chipBounds.top + offY, ctrlRight, chipBounds.bottom + offY)
+                if (pillRect == null || !Rect.intersects(pillRect, ctrlScreen)) {
+                    inlineActions.add(InlineActionRef(item.translated, ctrlScreen, playIv, copyIv, chipTxt))
+                }
             }
 
             val lp = FrameLayout.LayoutParams(
-                targetW,
+                desiredW,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
                 leftMargin = leftPx
-                topMargin = topPx
+                topMargin = alignedTop
             }
-            canvas.addView(chip, lp)
+            canvas.addView(chipBox, lp)
         }
         if (animateFade) {
-            canvas.animate().alpha(1f).setDuration(140L).start()
+            canvas.animate().alpha(1f).setDuration(110L).start()
         }
-        addChipActionPills(actionTargets, chipBg, chipTxt, chipStroke, screenW, screenH)
+        syncInlineHitTargets(inlineActions)
     }
 
     /**
-     * Adds compact touchable [Play | Copy] pill controls right beside visible translated chips
-     * (capped to 8 pills so scrolling and underlying chat taps remain 100% responsive).
+     * Reuses a fixed pool of transparent hit-target Views aligned pixel-for-pixel over the
+     * inline [▶ | ⧉] icons INSIDE each chip box — zero addView/removeView churn on scroll!
      */
-    private fun addChipActionPills(
-        targets: List<Pair<String, Rect>>,
-        chipBg: Int,
-        chipTxt: Int,
-        chipStroke: Int,
-        screenW: Int,
-        screenH: Int,
-    ) {
+    @SuppressLint("ClickableViewAccessibility")
+    private fun syncInlineHitTargets(refs: List<InlineActionRef>) {
         val w = wm ?: return
-        val topTargets = targets
-            .sortedByDescending { it.first.length }
-            .take(8)
-        val pillW = dp(56)
-        val pillH = dp(26)
-        val used = ArrayList<Rect>(topTargets.size)
-        for ((text, rect) in topTargets) {
-            var px = rect.right + dp(4)
-            var py = rect.top + ((rect.height() - pillH) / 2).coerceAtLeast(0)
-            if (px + pillW > screenW - dp(4)) {
-                // Chip spans near screen edge -> tuck neatly below right edge.
-                px = (rect.right - pillW).coerceIn(dp(4), (screenW - pillW - dp(4)).coerceAtLeast(dp(4)))
-                py = (rect.bottom + dp(2)).coerceAtMost((screenH - pillH - dp(8)).coerceAtLeast(dp(8)))
-            }
-            val candidate = Rect(px, py, px + pillW, py + pillH)
-            if (used.any { Rect.intersects(it, candidate) }) continue
-            used.add(candidate)
-
-            val pill = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                setPadding(dp(4), dp(2), dp(4), dp(2))
-                background = GradientDrawable().apply {
-                    cornerRadius = dpF(12f)
-                    setColor(chipBg)
-                    setStroke(dp(1), chipStroke)
+        hitRefs.clear()
+        hitRefs.addAll(refs)
+        for (i in refs.indices) {
+            val ref = refs[i]
+            val targetW = ref.screenRect.width().coerceAtLeast(dp(44))
+            val targetH = ref.screenRect.height().coerceAtLeast(dp(24))
+            if (i >= hitPool.size) {
+                val hit = View(this).apply { setBackgroundColor(Color.TRANSPARENT) }
+                val lp = WindowManager.LayoutParams(
+                    targetW,
+                    targetH,
+                    overlayType(),
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = ref.screenRect.left
+                    y = ref.screenRect.top
                 }
-                elevation = dp(4).toFloat()
+                runCatching {
+                    w.addView(hit, lp)
+                    hitPool.add(hit)
+                    hitLpPool.add(lp)
+                }
             }
-            val playIcon = ImageView(this).apply {
-                setImageResource(if (VoiceManager.isSpeaking(text)) R.drawable.ic_chip_stop else R.drawable.ic_chip_play)
-                setColorFilter(if (VoiceManager.isSpeaking(text)) Color.parseColor("#25D366") else chipTxt)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                setPadding(dp(4), dp(3), dp(4), dp(3))
-                layoutParams = LinearLayout.LayoutParams(dp(22), dp(20))
+            if (i >= hitPool.size) break
+            val hit = hitPool[i]
+            val lp = hitLpPool[i]
+            val moved = lp.x != ref.screenRect.left || lp.y != ref.screenRect.top || lp.width != targetW || lp.height != targetH
+            if (moved) {
+                lp.x = ref.screenRect.left
+                lp.y = ref.screenRect.top
+                lp.width = targetW
+                lp.height = targetH
+                runCatching { w.updateViewLayout(hit, lp) }
             }
-            val copyIcon = ImageView(this).apply {
-                setImageResource(R.drawable.ic_chip_copy)
-                setColorFilter(chipTxt)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                setPadding(dp(4), dp(3), dp(4), dp(3))
-                layoutParams = LinearLayout.LayoutParams(dp(22), dp(20))
-            }
-            val divider = View(this).apply {
-                setBackgroundColor(chipStroke)
-                layoutParams = LinearLayout.LayoutParams(dp(1), dp(12))
-            }
-            playIcon.setOnClickListener {
-                val wasSpeaking = VoiceManager.isSpeaking(text)
-                if (wasSpeaking) {
-                    VoiceManager.stop()
-                    playIcon.setImageResource(R.drawable.ic_chip_play)
-                    playIcon.setColorFilter(chipTxt)
-                } else {
-                    playIcon.setImageResource(R.drawable.ic_chip_stop)
-                    playIcon.setColorFilter(Color.parseColor("#25D366"))
-                    VoiceManager.speak(this, text, AppPrefs.myLang.value) {
-                        mainHandler.post {
-                            playIcon.setImageResource(R.drawable.ic_chip_play)
-                            playIcon.setColorFilter(chipTxt)
+            hit.setOnTouchListener { v, ev ->
+                if (ev.action == MotionEvent.ACTION_UP) {
+                    val isPlay = ev.x < v.width * 0.5f
+                    if (isPlay) {
+                        val wasSpeaking = VoiceManager.isSpeaking(ref.text)
+                        if (wasSpeaking) {
+                            VoiceManager.stop()
+                            ref.playIcon.setImageResource(R.drawable.ic_chip_play)
+                            ref.playIcon.setColorFilter(ref.chipTxtColor)
+                        } else {
+                            ref.playIcon.setImageResource(R.drawable.ic_chip_stop)
+                            ref.playIcon.setColorFilter(Color.parseColor("#25D366"))
+                            VoiceManager.speak(this, ref.text, AppPrefs.myLang.value) {
+                                mainHandler.post {
+                                    ref.playIcon.setImageResource(R.drawable.ic_chip_play)
+                                    ref.playIcon.setColorFilter(ref.chipTxtColor)
+                                }
+                            }
                         }
+                    } else {
+                        copyText(ref.text)
+                        ref.copyIcon.setImageResource(R.drawable.ic_chip_check)
+                        ref.copyIcon.clearColorFilter()
+                        Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+                        mainHandler.postDelayed({
+                            ref.copyIcon.setImageResource(R.drawable.ic_chip_copy)
+                            ref.copyIcon.setColorFilter(ref.chipTxtColor)
+                        }, 1100L)
                     }
+                    true
+                } else {
+                    ev.action == MotionEvent.ACTION_DOWN
                 }
             }
-            copyIcon.setOnClickListener {
-                copyText(text)
-                copyIcon.setImageResource(R.drawable.ic_chip_check)
-                copyIcon.clearColorFilter()
-                Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
-                mainHandler.postDelayed({
-                    copyIcon.setImageResource(R.drawable.ic_chip_copy)
-                    copyIcon.setColorFilter(chipTxt)
-                }, 1100L)
-            }
-            pill.addView(playIcon)
-            pill.addView(divider)
-            pill.addView(copyIcon)
-
-            val lp = WindowManager.LayoutParams(
-                pillW,
-                pillH,
-                overlayType(),
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = px
-                y = py
-            }
-            runCatching {
-                w.addView(pill, lp)
-                actionPills.add(pill)
-            }
+            if (hit.visibility != View.VISIBLE) hit.visibility = View.VISIBLE
+        }
+        for (i in refs.size until hitPool.size) {
+            if (hitPool[i].visibility != View.GONE) hitPool[i].visibility = View.GONE
         }
     }
 

@@ -552,7 +552,18 @@ fun ModelsScreen() {
     val models = remember(query, TranslateEngine.downloadedCodes.size, AppPrefs.myLang.value, AppPrefs.partnerLang.value) {
         val q = query.trim().lowercase()
         val filtered = if (q.isEmpty()) TranslateEngine.allModels
-        else TranslateEngine.allModels.filter { it.displayName.lowercase().contains(q) || it.nativeName.lowercase().contains(q) || it.code.lowercase().contains(q) }
+        else TranslateEngine.allModels
+            .filter { it.displayName.lowercase().contains(q) || it.nativeName.lowercase().contains(q) || it.code.lowercase().contains(q) }
+            .sortedWith(
+                compareBy<LangModelItem> {
+                    when {
+                        it.code.lowercase() == q -> 0
+                        it.displayName.lowercase().startsWith(q) -> 1
+                        it.nativeName.lowercase().startsWith(q) -> 2
+                        else -> 3
+                    }
+                }.thenBy { it.displayName },
+            )
         if (q.isEmpty()) {
             filtered.sortedWith(
                 compareByDescending<LangModelItem> {
@@ -685,6 +696,7 @@ fun ModelsScreen() {
                             Text(
                                 buildString {
                                     append(m.nativeName)
+                                    append(" · ~30 MB")
                                     if (ready) append(" · ${Lang.t("Ready offline")}")
                                     if (isMine) append(" · Me")
                                     if (isPartner) append(" · Other")
@@ -694,7 +706,10 @@ fun ModelsScreen() {
                             )
                         }
                         if (busy) {
-                            AyXlateLoadingIndicator(size = 24.dp, color = ACCENT_GREEN)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                AyXlateLoadingIndicator(size = 20.dp, color = ACCENT_GREEN)
+                                Text("~30 MB…", style = MaterialTheme.typography.labelSmall, color = ACCENT_GREEN, fontWeight = FontWeight.SemiBold)
+                            }
                         } else if (ready) {
                             Surface(
                                 onClick = {
@@ -1071,8 +1086,8 @@ fun SettingsScreen(
             }
         }
         item(key = "s_bento_4") {
-            val activeVoiceLabel = if (AppPrefs.voiceEngine.value == "neural") {
-                VoiceManager.catalog.firstOrNull { it.id == AppPrefs.selectedNeuralVoiceId.value }?.voiceName ?: "Neural (Auto)"
+            val activeVoiceLabel = if (AppPrefs.voiceEngine.value == "neural" && VoiceManager.globalReady.value) {
+                if (AppPrefs.voiceGender.value == "male") "Global · Male" else "Global · Female"
             } else "Google Default"
             Row(Modifier.fillMaxWidth().height(132.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 AyXlateBentoCard(
@@ -1104,10 +1119,14 @@ fun SettingsScreen(
             item(key = "s_exp_voice") {
                 SettingsCard("Voice Playback") {
                     val curEngine = AppPrefs.voiceEngine.value
+                    val curGender = AppPrefs.voiceGender.value
                     val speed = AppPrefs.voiceSpeed.floatValue
                     val usedMb = VoiceManager.downloadedSizeMb(ctx)
+                    val globalReady = VoiceManager.globalReady.value
+                    val dlProg = VoiceManager.downloadProgress.floatValue
+                    val legacyMb = VoiceManager.legacySizeMb.value
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("google" to "Google Default", "neural" to "Real Human Voice").forEach { (id, label) ->
+                        listOf("google" to "Google Default", "neural" to "Global Human").forEach { (id, label) ->
                             val sel = curEngine == id
                             Surface(
                                 onClick = { AppPrefs.setVoiceEngine(id) },
@@ -1130,7 +1149,7 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Uses Google TTS automatically when a language's neural voice isn't downloaded yet.",
+                        "One Google model handles every device language. Or download the single Supertonic 3 global model (123 MB, Male + Female, 31 languages) for fast neural human speech.",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )
@@ -1160,118 +1179,136 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Real Human Voices", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text("Global Human Voice (31 langs)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         Text("$usedMb MB used", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Optional offline Piper/Coqui voices (~13–103 MB each, ~500 MB full pack). Download only what you need.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    VoiceManager.catalog.forEach { vp ->
-                        val isDl = VoiceManager.downloadedIds.contains(vp.id)
-                        val isSel = AppPrefs.selectedNeuralVoiceId.value == vp.id && curEngine == "neural"
-                        val prog = VoiceManager.downloadingProgress[vp.id]
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (isSel) ACCENT_GREEN.copy(alpha = 0.14f) else scheme.surfaceContainerHigh,
-                            border = BorderStroke(if (isSel) 1.4.dp else 0.7.dp, if (isSel) ACCENT_GREEN else scheme.onSurface.copy(alpha = 0.08f)),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                        ) {
-                            Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("${vp.langName} · ${vp.voiceName}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                        Text("${vp.gender} · ~${vp.sizeMb} MB", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-                                    }
-                                    if (isDl) {
-                                        val sample = when (vp.langCode) {
-                                            "hi" -> "नमस्ते, यह असली आवाज़ है"
-                                            "bn" -> "নমস্কার, এটি আসল কণ্ঠস্বর"
-                                            "ar" -> "مرحبا، هذا صوت طبيعي"
-                                            "es" -> "Hola, esta es una voz natural"
-                                            "fr" -> "Bonjour, ceci est une voix naturelle"
-                                            "de" -> "Hallo, das ist eine echte Stimme"
-                                            "ru" -> "Привет, это естественный голос"
-                                            "pt" -> "Olá, esta é uma voz natural"
-                                            "tr" -> "Merhaba, bu doğal bir ses"
-                                            "zh" -> "你好，这是自然人声"
-                                            else -> "Hello, this is a real neural voice"
-                                        }
-                                        val isPlaying = VoiceManager.isSpeaking(sample)
-                                        Surface(
-                                            onClick = {
-                                                AppPrefs.setVoiceEngine("neural")
-                                                AppPrefs.setSelectedNeuralVoiceId(vp.id)
-                                                VoiceManager.speak(ctx, sample, vp.langCode)
-                                            },
-                                            shape = CircleShape,
-                                            color = ACCENT_GREEN.copy(alpha = 0.18f),
-                                        ) {
-                                            Icon(
-                                                if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                                                "sample",
-                                                tint = ACCENT_GREEN,
-                                                modifier = Modifier.padding(6.dp).size(18.dp),
-                                            )
-                                        }
-                                        Surface(
-                                            onClick = {
-                                                AppPrefs.setVoiceEngine("neural")
-                                                AppPrefs.setSelectedNeuralVoiceId(vp.id)
-                                                Toast.makeText(ctx, "Selected ${vp.voiceName}", Toast.LENGTH_SHORT).show()
-                                            },
-                                            shape = CircleShape,
-                                            color = if (isSel) ACCENT_GREEN else scheme.surfaceContainer,
-                                        ) {
-                                            Text(
-                                                if (isSel) "Active" else "Use",
-                                                color = if (isSel) Color(0xFF0A0D10) else scheme.onSurface,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            )
-                                        }
-                                        Icon(
-                                            Icons.Filled.DeleteOutline,
-                                            "delete",
-                                            tint = scheme.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp).clickable {
-                                                VoiceManager.deletePack(ctx, vp.id)
-                                                Toast.makeText(ctx, "Removed ${vp.voiceName}", Toast.LENGTH_SHORT).show()
-                                            },
-                                        )
-                                    } else if (prog != null) {
-                                        Text("${(prog * 100f).toInt()}%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ACCENT_GREEN)
-                                    } else {
-                                        Surface(
-                                            onClick = {
-                                                VoiceManager.downloadPack(ctx, vp) { _, msg ->
-                                                    Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
-                                                }
-                                            },
-                                            shape = CircleShape,
-                                            color = scheme.primary.copy(alpha = 0.16f),
-                                        ) {
-                                            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Icon(Icons.Filled.Download, null, tint = scheme.primary, modifier = Modifier.size(15.dp))
-                                                Text("Get", color = scheme.primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                            }
-                                        }
-                                    }
-                                }
-                                if (prog != null) {
-                                    Spacer(Modifier.height(6.dp))
-                                    LinearProgressIndicator(
-                                        progress = { prog.coerceIn(0.02f, 1f) },
-                                        color = ACCENT_GREEN,
-                                        trackColor = scheme.onSurface.copy(alpha = 0.12f),
-                                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (globalReady && curEngine == "neural") ACCENT_GREEN.copy(alpha = 0.12f) else scheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            if (globalReady && curEngine == "neural") 1.4.dp else 0.8.dp,
+                            if (globalReady && curEngine == "neural") ACCENT_GREEN else scheme.onSurface.copy(alpha = 0.10f),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Supertonic 3 · Single Pack", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "${VoiceManager.GLOBAL_MODEL_SIZE_MB} MB download · Male & Female · EN, HI, AR, JA, KO, ES, FR, DE, RU, TR, ID, VI + 19 more",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = scheme.onSurfaceVariant,
                                     )
                                 }
+                                if (dlProg >= 0f) {
+                                    Text("${(dlProg * 100f).toInt()}%", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = ACCENT_GREEN)
+                                } else if (globalReady) {
+                                    Icon(
+                                        Icons.Filled.DeleteOutline,
+                                        "delete",
+                                        tint = scheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp).clickable {
+                                            VoiceManager.deleteGlobalModel(ctx)
+                                            Toast.makeText(ctx, "Removed Global Human Voice", Toast.LENGTH_SHORT).show()
+                                        },
+                                    )
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            VoiceManager.downloadGlobalModel(ctx) { _, msg ->
+                                                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.height(34.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Download, null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("${VoiceManager.GLOBAL_MODEL_SIZE_MB} MB", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
                             }
+                            if (dlProg >= 0f) {
+                                LinearProgressIndicator(
+                                    progress = { dlProg.coerceIn(0.02f, 1f) },
+                                    color = ACCENT_GREEN,
+                                    trackColor = scheme.onSurface.copy(alpha = 0.12f),
+                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("female" to "Female (F1)", "male" to "Male (M1)").forEach { (g, gLabel) ->
+                                    val gSel = curGender == g
+                                    Surface(
+                                        onClick = {
+                                            AppPrefs.setVoiceGender(g)
+                                            if (globalReady) AppPrefs.setVoiceEngine("neural")
+                                        },
+                                        shape = CircleShape,
+                                        color = if (gSel) scheme.onSurface else scheme.surfaceContainer,
+                                        modifier = Modifier.weight(1f).height(36.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                gLabel,
+                                                color = if (gSel) scheme.surface else scheme.onSurface,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (globalReady) {
+                                    val sampleLang = if (AppPrefs.myLang.value in VoiceManager.supportedLangs) AppPrefs.myLang.value else "en"
+                                    val sampleTxt = when (sampleLang) {
+                                        "hi" -> "नमस्ते, यह ग्लोबल असली आवाज़ है"
+                                        "ar" -> "مرحبا، هذا صوت طبيعي"
+                                        "es" -> "Hola, esta es una voz natural"
+                                        "fr" -> "Bonjour, ceci est une voix naturelle"
+                                        else -> "Hello, this is a natural global human voice"
+                                    }
+                                    val playing = VoiceManager.isSpeaking(sampleTxt)
+                                    Surface(
+                                        onClick = {
+                                            AppPrefs.setVoiceEngine("neural")
+                                            VoiceManager.speak(ctx, sampleTxt, sampleLang)
+                                        },
+                                        shape = CircleShape,
+                                        color = ACCENT_GREEN.copy(alpha = 0.20f),
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                if (playing) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                                "sample",
+                                                tint = ACCENT_GREEN,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Text(
+                                "Auto-falls back to Google TTS for languages outside Supertonic 3 (BN, ZH, TA, TE, UR).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (legacyMb > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val freed = VoiceManager.cleanLegacyPacks(ctx)
+                                Toast.makeText(ctx, "Freed $freed MB of old voice packs", Toast.LENGTH_SHORT).show()
+                            },
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Clean old voice packs ($legacyMb MB)")
                         }
                     }
                     if (VoiceManager.downloadError.value.isNotBlank()) {
