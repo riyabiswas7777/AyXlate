@@ -49,14 +49,17 @@ jobs:
           echo "SIGNER_SHA256=$CERT_SHA" >> "$GITHUB_ENV"
           echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/ayx.keystore" >> "$GITHUB_ENV"
 
-      - name: Fetch sherpa-onnx Android AAR (v2.0.4 static ONNX, Supertonic 3 ready)
+      - name: Fetch sherpa-onnx Android AAR (v1.12.40 w/ espeak-ng) & Bengali tessdata_fast
         run: |
           set -e
-          mkdir -p app/libs
+          mkdir -p app/libs app/src/main/assets/tessdata
           curl -fsSL --retry 3 \
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar" \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.40/sherpa-onnx-static-link-onnxruntime-1.12.40.aar" \
             -o app/libs/sherpa-onnx.aar
-          ls -lh app/libs/sherpa-onnx.aar
+          curl -fsSL --retry 3 \
+            "https://github.com/tesseract-ocr/tessdata_fast/raw/main/ben.traineddata" \
+            -o app/src/main/assets/tessdata/ben.traineddata
+          ls -lh app/libs/sherpa-onnx.aar app/src/main/assets/tessdata/ben.traineddata
 
       - name: Build signed release APK
         if: env.KEYSTORE_B64 != ''

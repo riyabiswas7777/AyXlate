@@ -31,14 +31,15 @@ data class LangModelItem(
 )
 
 /**
- * Offline ultra-fast (~0.1s) on-device neural translation engine using Google ML Kit.
+ * Offline ultra-fast (~0.1s) on-device neural translation engine using Google ML Kit
+ * plus on-device Banglish (bn-Latn), Hinglish (hi-Latn) & global Romanized (-Latn) support.
  * Keeps up to 8 translator clients warm in an LRU pool and caches 600 recent results (0ms hits).
+ * NEVER silently auto-downloads language models in the background.
  */
 object TranslateEngine {
     private val modelManager = RemoteModelManager.getInstance()
-    // Balanced threshold avoids misclassifying names/short slang as random foreign languages.
     private val langIdentifier = LanguageIdentification.getClient(
-        LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.45f).build(),
+        LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.38f).build(),
     )
     private val modelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cache = LruCache<String, String>(600)
@@ -79,7 +80,6 @@ object TranslateEngine {
         val s = raw.trim()
         if (s.length < 2) return true
         if (s.startsWith("http://", true) || s.startsWith("https://", true)) return true
-        // Skip timestamps ("12:34 pm", "09:42"), pure numbers/punctuation
         if (Regex("""^\d{1,2}:\d{2}(\s?[ap]m)?$""", RegexOption.IGNORE_CASE).matches(s)) return true
         if (Regex("""^[\d\s.,:/+\-()•]+$""").matches(s)) return true
         val lower = s.lowercase()
@@ -99,10 +99,6 @@ object TranslateEngine {
         }
     }
 
-    /**
-     * Pre-warms downloaded model status & active pair clients off the scan job.
-     * NEVER auto-downloads models — only models the user explicitly downloaded in Models tab are used!
-     */
     fun prewarmPairAsync(my: String, partner: String) {
         modelScope.launch {
             if (!modelsChecked) refreshDownloadedModels()
@@ -152,22 +148,27 @@ object TranslateEngine {
     fun cacheSize(): Int = cache.size()
 
     suspend fun detectLanguage(text: String): String? = withContext(Dispatchers.Default) {
-        // Strip emojis/symbols before LanguageID so posts like "🔥 Te ves hermosa ❤️" detect accurately.
+        // Check fast Banglish/Hinglish conversational markers first for Latin-script sentences!
+        RomanTransliterator.detectRomanLang(text)?.let { return@withContext it }
+
         val clean = text
             .replace(Regex("""[^\p{L}\p{M}\p{N}\s'.,!?-]"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
         if (clean.length < 2) return@withContext null
         runCatching {
-            val tag = langIdentifier.identifyLanguage(clean.take(240)).awaitTask()
-            if (tag == "und" || tag.isBlank() || tag.contains("-Latn", ignoreCase = true)) null
-            else TranslateLanguage.fromLanguageTag(tag) ?: TranslateLanguage.fromLanguageTag(tag.substringBefore('-'))
+            val tag = langIdentifier.identifyLanguage(clean.take(260)).awaitTask()
+            if (tag == "und" || tag.isBlank()) return@runCatching null
+            // Accept ALL Romanized "-Latn" tags (bn-Latn -> bn, hi-Latn -> hi, ar-Latn -> ar, etc.)!
+            val baseTag = tag.substringBefore('-')
+            TranslateLanguage.fromLanguageTag(tag) ?: TranslateLanguage.fromLanguageTag(baseTag)
         }.getOrNull()
     }
 
     /**
      * Translates [text] in ~50–120ms using ONLY models already downloaded by the user.
-     * NEVER auto-downloads unexpected/foreign language models in the background!
+     * Automatically transliterates Banglish/Hinglish Latin text into native Bengali/Hindi
+     * before handing it to ML Kit so offline translation succeeds naturally.
      */
     suspend fun translate(
         text: String,
@@ -184,6 +185,12 @@ object TranslateEngine {
 
         if (src == targetLang || src == "auto") return@withContext null
 
+        val preparedText = when {
+            src == "bn" && RomanTransliterator.isMostlyLatin(clean) -> RomanTransliterator.toBengali(clean)
+            src == "hi" && RomanTransliterator.isMostlyLatin(clean) -> RomanTransliterator.toDevanagari(clean)
+            else -> clean
+        }
+
         val cacheKey = "$src->$targetLang|$clean"
         cache.get(cacheKey)?.let { return@withContext it }
 
@@ -195,16 +202,12 @@ object TranslateEngine {
 
         val client = getOrCreateTranslator(src, targetLang) ?: return@withContext null
         runCatching {
-            val result = client.translate(clean).awaitTask()
+            val result = client.translate(preparedText).awaitTask()
             if (result.isNotBlank()) cache.put(cacheKey, result)
             result
         }.getOrNull()
     }
 
-    /**
-     * Fast 0ms Unicode script fallback when ML Kit LanguageID returns "und" on short words
-     * (e.g. "Editor", "Single", "Dashboard").
-     */
     fun inferScriptLang(text: String): String? {
         var latin = 0
         var devanagari = 0
@@ -240,6 +243,7 @@ object TranslateEngine {
             }
         }
         if (latin >= 2) {
+            RomanTransliterator.detectRomanLang(text)?.let { return it }
             return if (AppPrefs.myLang.value != "en") "en" else null
         }
         return null

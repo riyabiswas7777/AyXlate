@@ -28,6 +28,10 @@
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -dontwarn com.k2fsa.sherpa.onnx.**
 -dontwarn org.apache.commons.compress.**
+-keep class com.googlecode.tesseract.android.** { *; }
+-keep class com.googlecode.leptonica.android.** { *; }
+-dontwarn com.googlecode.tesseract.**
+-dontwarn com.googlecode.leptonica.**
 
 # Required Android manifest entrypoints only (internal guard/backend/prefs get obfuscated!)
 -keep class ayx.translate.MainActivity { *; }

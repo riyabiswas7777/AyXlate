@@ -103,9 +103,9 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val copyIcon: ImageView,
         val chipTxtColor: Int,
     )
-    private val hitPool = ArrayList<View>(6)
-    private val hitLpPool = ArrayList<WindowManager.LayoutParams>(6)
-    private val hitRefs = ArrayList<InlineActionRef>(6)
+    private val hitPool = ArrayList<View>(14)
+    private val hitLpPool = ArrayList<WindowManager.LayoutParams>(14)
+    private val hitRefs = ArrayList<InlineActionRef>(14)
     private var replySheet: View? = null
     private var activePkg: String = ""
     private var liveOn = false
@@ -529,6 +529,12 @@ class AyXlateAccessibilityService : AccessibilityService() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                fitInsetsTypes = 0
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
         runCatching {
             w.addView(canvas, lp)
@@ -953,9 +959,9 @@ class AyXlateAccessibilityService : AccessibilityService() {
                                         val wrapped = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
                                         val copy = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
                                         wrapped?.recycle()
-                                        if (copy != null && copy.width > 640) {
-                                            val nh = (copy.height * (640f / copy.width)).toInt().coerceAtLeast(1)
-                                            val scaled = Bitmap.createScaledBitmap(copy, 640, nh, true)
+                                        if (copy != null && copy.width > 1080) {
+                                            val nh = (copy.height * (1080f / copy.width)).toInt().coerceAtLeast(1)
+                                            val scaled = Bitmap.createScaledBitmap(copy, 1080, nh, true)
                                             if (scaled !== copy) copy.recycle()
                                             scaled
                                         } else copy
@@ -976,7 +982,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
             }
             if (wasVisible) canvas?.visibility = View.VISIBLE
             val captured = bmp ?: return emptyList()
-            val lines = OcrEngine.recognizeLines(captured, screenW, screenH)
+            val lines = OcrEngine.recognizeLines(applicationContext, captured, screenW, screenH)
             val pillRect = Rect()
             val hasPill = pillView?.let { pv ->
                 val loc = IntArray(2)
@@ -1028,8 +1034,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
         val pillRect = currentPillRect()
         val sorted = items.sortedWith(compareByDescending<TextBlock> { it.hasOwnText }.thenBy { it.rect.top }.thenBy { it.rect.left })
         val placedRects = ArrayList<Rect>(sorted.size)
-        val inlineActions = ArrayList<InlineActionRef>(6)
-        val inlineCtrlW = dp(52)
+        val inlineActions = ArrayList<InlineActionRef>(14)
+        val inlineCtrlW = dp(50)
 
         for (item in sorted) {
             val r = item.rect
@@ -1038,21 +1044,23 @@ class AyXlateAccessibilityService : AccessibilityService() {
             val padV = dp(2)
             val baseSp = if (item.isLarge && item.original.length <= 26) 15.5f else 11.5f
             val textSp = (baseSp * AppPrefs.overlayTextScale.floatValue).coerceIn(8.5f, 26f)
-            val shortSingle = item.translated.length <= 26 && r.height() <= dp(44) && !item.translated.contains('\n')
-            val showInlineActions = inlineActions.size < 6 && item.translated.length >= 10 && r.width() >= dp(125) && r.height() >= dp(16)
+            val shortSingle = item.translated.length <= 28 && r.height() <= dp(46) && !item.translated.contains('\n')
+            // Show [▶ ⧉] consistently on meaningful chips (short or long, up to 14 pooled hit targets).
+            val showInlineActions = inlineActions.size < 14 && item.translated.length >= 2 && r.height() >= dp(12)
 
-            val boxLeftBound = (r.left - offX).coerceIn(dp(4), (screenW - dp(36)).coerceAtLeast(dp(4)))
-            val maxAvailW = (screenW - boxLeftBound - dp(4)).coerceAtLeast(dp(36))
+            val boxLeftBound = (r.left - offX).coerceIn(dp(4), (screenW - dp(68)).coerceAtLeast(dp(4)))
+            val maxAvailW = (screenW - boxLeftBound - dp(4)).coerceAtLeast(dp(68))
             val textWHint = if (shortSingle) {
                 val tvTmp = TextView(this).apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp) }
-                (tvTmp.paint.measureText(item.translated).toInt() + padH * 2 + dp(4))
+                (tvTmp.paint.measureText(item.translated).toInt() + padH * 2 + dp(6))
             } else {
                 r.width() + padH
             }
+            val minCtrlTotalW = if (showInlineActions) dp(82) else dp(32)
             val desiredW = if (shortSingle) {
-                maxOf(r.width(), textWHint + (if (showInlineActions) inlineCtrlW else 0)).coerceIn(dp(32), maxAvailW)
+                maxOf(r.width(), textWHint + (if (showInlineActions) inlineCtrlW else 0)).coerceIn(minCtrlTotalW.coerceAtMost(maxAvailW), maxAvailW)
             } else {
-                maxOf(r.width(), minOf(maxAvailW, r.width() + if (showInlineActions) inlineCtrlW else padH)).coerceIn(dp(56), maxAvailW)
+                maxOf(r.width(), minOf(maxAvailW, r.width() + if (showInlineActions) inlineCtrlW else padH)).coerceIn(minCtrlTotalW.coerceAtMost(maxAvailW), maxAvailW)
             }
 
             // Strictly in-place: NEVER push chips onto other posts or photos!
@@ -1130,8 +1138,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
             // Vertically center directly on the source text line!
             val alignedTop = (r.centerY() - offY - estH / 2).coerceIn(dp(2), (screenH - estH - dp(2)).coerceAtLeast(dp(2)))
             val chipBounds = Rect(leftPx, alignedTop, leftPx + desiredW, alignedTop + estH)
-            // Skip duplicate/secondary overlapping chips instead of pushing them onto wrong lines/photos!
-            if (placedRects.any { overlapRatio(it, chipBounds) > 0.22f }) continue
+            // Skip duplicate/secondary overlapping chips while keeping closely-spaced quote lines!
+            if (placedRects.any { overlapRatio(it, chipBounds) > 0.38f }) continue
             if (pillRect != null && Rect.intersects(pillRect, chipBounds)) continue
             placedRects.add(chipBounds)
 
@@ -1180,12 +1188,19 @@ class AyXlateAccessibilityService : AccessibilityService() {
                     overlayType(),
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                     PixelFormat.TRANSLUCENT,
                 ).apply {
                     gravity = Gravity.TOP or Gravity.START
                     x = ref.screenRect.left
                     y = ref.screenRect.top
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                        fitInsetsTypes = 0
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
                 }
                 runCatching {
                     w.addView(hit, lp)

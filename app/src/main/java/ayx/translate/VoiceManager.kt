@@ -12,8 +12,9 @@ import androidx.compose.runtime.mutableStateOf
 import com.k2fsa.sherpa.onnx.GenerationConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsSupertonicModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,70 +31,111 @@ import java.net.URL
 import java.util.Locale
 
 /**
- * Lite Dual Global TTS Engine:
- * 1. Google Default TTS (0 MB, device built-in, speaks ALL device languages).
- * 2. Supertonic 3 Global Human Voice (single 123 MB download from k2-fsa/sherpa-onnx,
- *    built-in Female [F1, sid=0] & Male [M1, sid=5] across 31 global languages —
- *    zero per-language downloads, zero espeak zip, PCM cache for 0ms repeat play).
- * Seamlessly falls back to Google Default TTS for languages outside Supertonic 3
- * (e.g. Bengali, Chinese, Tamil, Telugu, Urdu) or before the model is downloaded.
+ * Dual TTS Engine (strictly separated in UI):
+ * 1. Google Default TTS (0 MB extra, built-in device engine, speaks ALL device languages).
+ * 2. HD Studio Human Voice Pack (~437 MB total FP32 from k2-fsa/sherpa-onnx, v1.12.40 + espeak-ng):
+ *    - Core Pack: Kokoro v1.0 FP32 (334 MB, 53 studio neural voices across 8 languages:
+ *      EN, HI, ES, FR, IT, JA, PT, ZH with crisp Male & Female profiles).
+ *    - Bengali Add-on: Coqui VITS BN FP32 (103 MB, native Bengali female voice).
+ *    Auto-falls back to Google TTS for languages outside downloaded packs (e.g. AR, RU, DE, TA, TE, UR).
  */
 object VoiceManager {
-    const val GLOBAL_MODEL_ID = "supertonic3"
-    const val GLOBAL_MODEL_SIZE_MB = 123
-    private const val GLOBAL_MODEL_URL =
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2"
+    const val KOKORO_MODEL_ID = "kokoro_v1_0"
+    const val KOKORO_SIZE_MB = 334
+    private const val KOKORO_URL =
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2"
 
-    // Exact 31 languages supported by Supertonic 3 in sherpa-onnx v2.0.4.
-    val supportedLangs = setOf(
-        "en", "ko", "ja", "ar", "bg", "cs", "da", "de", "el", "es", "et",
-        "fi", "fr", "hi", "hr", "hu", "id", "it", "lt", "lv", "nl", "pl",
-        "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi",
+    const val BN_MODEL_ID = "coqui_bn_female"
+    const val BN_SIZE_MB = 103
+    private const val BN_URL =
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-coqui-bn-custom_female.tar.bz2"
+
+    // Exact 8 languages supported by Kokoro v1.0 (verified against k2-fsa/sherpa-onnx v1.12.40 speaker table).
+    val kokoroLangs = setOf("en", "hi", "es", "fr", "it", "ja", "pt", "zh")
+    val supportedLangs = kokoroLangs + "bn"
+
+    // Exact speaker IDs (generate_voices_bin.py in sherpa-onnx v1.12.40) + espeak-ng voice tag.
+    private data class KokoroVoiceProfile(val espeakLang: String, val femaleSid: Int, val maleSid: Int)
+
+    private val kokoroProfiles = mapOf(
+        "en" to KokoroVoiceProfile("en-us", femaleSid = 3, maleSid = 11),  // af_heart / am_adam
+        "es" to KokoroVoiceProfile("es", femaleSid = 28, maleSid = 29),    // ef_dora / em_alex
+        "fr" to KokoroVoiceProfile("fr-fr", femaleSid = 30, maleSid = 30), // ff_siwis
+        "hi" to KokoroVoiceProfile("hi", femaleSid = 31, maleSid = 33),    // hf_alpha / hm_omega
+        "it" to KokoroVoiceProfile("it", femaleSid = 35, maleSid = 36),    // if_sara / im_nicola
+        "ja" to KokoroVoiceProfile("ja", femaleSid = 37, maleSid = 41),    // jf_alpha / jm_kumo
+        "pt" to KokoroVoiceProfile("pt-br", femaleSid = 42, maleSid = 43), // pf_dora / pm_alex
+        "zh" to KokoroVoiceProfile("cmn", femaleSid = 47, maleSid = 50),   // zf_xiaoxiao / zm_yunxi
     )
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var sysTts: TextToSpeech? = null
     @Volatile private var sysReady = false
-    @Volatile private var neuralTts: OfflineTts? = null
+    @Volatile private var kokoroTts: OfflineTts? = null
+    @Volatile private var bnTts: OfflineTts? = null
     @Volatile private var activeTrack: AudioTrack? = null
     @Volatile private var onDoneCallback: (() -> Unit)? = null
 
-    // Cache synthesized PCM clips (up to 4 MB total) so re-playing the same line is 0ms!
-    private val pcmCache = object : LruCache<String, Pair<Int, ShortArray>>(2 * 1024 * 1024) {
+    // Cache synthesized PCM clips (up to ~6 MB total) so repeat playback is 0ms.
+    private val pcmCache = object : LruCache<String, Pair<Int, ShortArray>>(3 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Pair<Int, ShortArray>): Int = value.second.size
     }
 
     val globalReady = mutableStateOf(false)
-    val downloadProgress = mutableFloatStateOf(-1f) // <0 = idle, 0..1 = downloading
+    val bnReady = mutableStateOf(false)
+    val downloadProgress = mutableFloatStateOf(-1f)
+    val bnDownloadProgress = mutableFloatStateOf(-1f)
     val downloadError = mutableStateOf("")
     val speakingText = mutableStateOf("")
     val legacySizeMb = mutableStateOf(0)
 
     private fun voicesRoot(ctx: Context): File = File(ctx.filesDir, "voices").apply { if (!exists()) mkdirs() }
-    private fun globalDir(ctx: Context): File = File(voicesRoot(ctx), GLOBAL_MODEL_ID)
+    private fun kokoroDir(ctx: Context): File = File(voicesRoot(ctx), KOKORO_MODEL_ID)
+    private fun bnDir(ctx: Context): File = File(voicesRoot(ctx), BN_MODEL_ID)
 
-    private data class SupertonicFiles(
-        val durationPredictor: File,
-        val textEncoder: File,
-        val vectorEstimator: File,
-        val vocoder: File,
-        val ttsJson: File,
-        val unicodeIndexer: File,
-        val voiceStyle: File,
+    private data class KokoroFiles(
+        val model: File,
+        val voices: File,
+        val tokens: File,
+        val espeakDir: File,
+        val lexicons: String,
+        val ruleFsts: String,
     )
 
-    private fun locateFiles(dir: File): SupertonicFiles? {
+    private data class BnFiles(
+        val model: File,
+        val tokens: File,
+    )
+
+    private fun locateKokoroFiles(dir: File): KokoroFiles? {
         if (!dir.isDirectory) return null
         val files = dir.walkTopDown().filter { it.isFile }.toList()
-        fun find(name: String): File? = files.firstOrNull { it.name == name }
-        val dp = find("duration_predictor.int8.onnx") ?: find("duration_predictor.onnx") ?: return null
-        val te = find("text_encoder.int8.onnx") ?: find("text_encoder.onnx") ?: return null
-        val ve = find("vector_estimator.int8.onnx") ?: find("vector_estimator.onnx") ?: return null
-        val vo = find("vocoder.int8.onnx") ?: find("vocoder.onnx") ?: return null
-        val tj = find("tts.json") ?: return null
-        val ui = find("unicode_indexer.bin") ?: return null
-        val vs = find("voice.bin") ?: return null
-        return SupertonicFiles(dp, te, ve, vo, tj, ui, vs)
+        val model = files.firstOrNull { it.name == "model.onnx" } ?: return null
+        val voices = files.firstOrNull { it.name == "voices.bin" } ?: return null
+        val tokens = files.firstOrNull { it.name == "tokens.txt" } ?: return null
+        val espeakDir = dir.walkTopDown().firstOrNull { it.isDirectory && it.name == "espeak-ng-data" } ?: return null
+        val lexList = listOfNotNull(
+            files.firstOrNull { it.name == "lexicon-us-en.txt" }?.absolutePath,
+            files.firstOrNull { it.name == "lexicon-zh.txt" }?.absolutePath,
+        )
+        val fsts = listOf("date-zh.fst", "number-zh.fst", "phone-zh.fst")
+            .mapNotNull { n -> files.firstOrNull { it.name == n }?.absolutePath }
+        return KokoroFiles(
+            model = model,
+            voices = voices,
+            tokens = tokens,
+            espeakDir = espeakDir,
+            lexicons = lexList.joinToString(","),
+            ruleFsts = fsts.joinToString(","),
+        )
+    }
+
+    private fun locateBnFiles(dir: File): BnFiles? {
+        if (!dir.isDirectory) return null
+        val files = dir.walkTopDown().filter { it.isFile }.toList()
+        val model = files.firstOrNull { it.name == "model.onnx" } ?: return null
+        val tokens = files.firstOrNull { it.name == "tokens.txt" } ?: return null
+        return BnFiles(model = model, tokens = tokens)
     }
 
     private fun dirBytes(f: File): Long {
@@ -103,21 +145,23 @@ object VoiceManager {
     }
 
     fun refreshDownloaded(ctx: Context) {
-        val ready = locateFiles(globalDir(ctx)) != null
-        globalReady.value = ready
+        val kReady = locateKokoroFiles(kokoroDir(ctx)) != null
+        val bReady = locateBnFiles(bnDir(ctx)) != null
+        globalReady.value = kReady
+        bnReady.value = bReady
         val legacyBytes = voicesRoot(ctx).listFiles()
-            ?.filter { it.name != GLOBAL_MODEL_ID }
+            ?.filter { it.name != KOKORO_MODEL_ID && it.name != BN_MODEL_ID }
             ?.sumOf { dirBytes(it) } ?: 0L
         legacySizeMb.value = (legacyBytes / (1024L * 1024L)).toInt()
-        if (ready && AppPrefs.voiceEngine.value == "neural" && neuralTts == null) {
-            scope.launch { runCatching { getOrLoadEngine(ctx.applicationContext) } }
+        if (kReady && AppPrefs.voiceEngine.value == "neural" && kokoroTts == null) {
+            scope.launch { runCatching { getOrLoadKokoro(ctx.applicationContext) } }
         }
     }
 
     fun cleanLegacyPacks(ctx: Context): Int {
         val before = legacySizeMb.value
         voicesRoot(ctx).listFiles()
-            ?.filter { it.name != GLOBAL_MODEL_ID }
+            ?.filter { it.name != KOKORO_MODEL_ID && it.name != BN_MODEL_ID }
             ?.forEach { runCatching { it.deleteRecursively() } }
         refreshDownloaded(ctx)
         return before
@@ -174,6 +218,7 @@ object VoiceManager {
         ctx: Context,
         text: String,
         langCode: String = AppPrefs.myLang.value,
+        forceEngine: String? = null,
         onDone: (() -> Unit)? = null,
     ) {
         val clean = text.trim()
@@ -185,13 +230,19 @@ object VoiceManager {
         }
         stop()
         val norm = langCode.lowercase().substringBefore("-").substringBefore("_")
+        val mode = forceEngine ?: AppPrefs.voiceEngine.value
         speakingText.value = clean
         onDoneCallback = onDone
 
-        val wantNeural = AppPrefs.voiceEngine.value == "neural" && globalReady.value && norm in supportedLangs
-        if (wantNeural) {
+        val useBn = mode == "neural" && norm == "bn" && bnReady.value
+        val useKokoro = mode == "neural" && norm in kokoroLangs && globalReady.value
+
+        if (useBn || useKokoro) {
             scope.launch {
-                val ok = runCatching { speakWithSupertonic(ctx.applicationContext, clean, norm) }.getOrDefault(false)
+                val ok = runCatching {
+                    if (useBn) speakWithBn(ctx.applicationContext, clean)
+                    else speakWithKokoro(ctx.applicationContext, clean, norm)
+                }.getOrDefault(false)
                 if (!ok) {
                     withContext(Dispatchers.Main) { speakWithGoogle(ctx.applicationContext, clean, norm) }
                 } else {
@@ -223,33 +274,55 @@ object VoiceManager {
         if (sysTts != null && sysReady) action() else ensureSystemTts(ctx) { action() }
     }
 
-    private fun getOrLoadEngine(ctx: Context): OfflineTts? = synchronized(this) {
-        neuralTts?.let { return@synchronized it }
-        val files = locateFiles(globalDir(ctx)) ?: return@synchronized null
+    private fun getOrLoadKokoro(ctx: Context): OfflineTts? = synchronized(this) {
+        kokoroTts?.let { return@synchronized it }
+        val files = locateKokoroFiles(kokoroDir(ctx)) ?: return@synchronized null
         val cfg = OfflineTtsConfig(
             model = OfflineTtsModelConfig(
-                supertonic = OfflineTtsSupertonicModelConfig(
-                    durationPredictor = files.durationPredictor.absolutePath,
-                    textEncoder = files.textEncoder.absolutePath,
-                    vectorEstimator = files.vectorEstimator.absolutePath,
-                    vocoder = files.vocoder.absolutePath,
-                    ttsJson = files.ttsJson.absolutePath,
-                    unicodeIndexer = files.unicodeIndexer.absolutePath,
-                    voiceStyle = files.voiceStyle.absolutePath,
+                kokoro = OfflineTtsKokoroModelConfig(
+                    model = files.model.absolutePath,
+                    voices = files.voices.absolutePath,
+                    tokens = files.tokens.absolutePath,
+                    dataDir = files.espeakDir.absolutePath,
+                    lexicon = files.lexicons,
+                    lang = "en-us",
+                    lengthScale = 1.0f,
                 ),
                 numThreads = 3,
                 debug = false,
                 provider = "cpu",
             ),
+            ruleFsts = files.ruleFsts,
             maxNumSentences = 1,
+            silenceScale = 0.2f,
         )
-        OfflineTts(assetManager = null, config = cfg).also { neuralTts = it }
+        OfflineTts(assetManager = null, config = cfg).also { kokoroTts = it }
     }
 
-    private fun speakWithSupertonic(ctx: Context, text: String, normLang: String): Boolean {
+    private fun getOrLoadBn(ctx: Context): OfflineTts? = synchronized(this) {
+        bnTts?.let { return@synchronized it }
+        val files = locateBnFiles(bnDir(ctx)) ?: return@synchronized null
+        val cfg = OfflineTtsConfig(
+            model = OfflineTtsModelConfig(
+                vits = OfflineTtsVitsModelConfig(
+                    model = files.model.absolutePath,
+                    tokens = files.tokens.absolutePath,
+                    lengthScale = 1.0f,
+                ),
+                numThreads = 2,
+                debug = false,
+                provider = "cpu",
+            ),
+            maxNumSentences = 1,
+        )
+        OfflineTts(assetManager = null, config = cfg).also { bnTts = it }
+    }
+
+    private fun speakWithKokoro(ctx: Context, text: String, normLang: String): Boolean {
+        val profile = kokoroProfiles[normLang] ?: return false
         val speed = AppPrefs.voiceSpeed.floatValue.coerceIn(0.6f, 1.6f)
-        val sid = if (AppPrefs.voiceGender.value == "male") 5 else 0 // F1=0, M1=5
-        val cacheKey = "$normLang|$sid|${"%.1f".format(speed)}|$text"
+        val sid = if (AppPrefs.voiceGender.value == "male") profile.maleSid else profile.femaleSid
+        val cacheKey = "k|$normLang|$sid|${"%.1f".format(speed)}|$text"
         val cached = pcmCache.get(cacheKey)
         val sr: Int
         val pcm: ShortArray
@@ -257,13 +330,12 @@ object VoiceManager {
             sr = cached.first
             pcm = cached.second
         } else {
-            val engine = getOrLoadEngine(ctx) ?: return false
+            val engine = getOrLoadKokoro(ctx) ?: return false
             val genCfg = GenerationConfig(
-                silenceScale = 0.15f,
+                silenceScale = 0.2f,
                 speed = speed,
                 sid = sid,
-                numSteps = 4, // ultra-fast on-device synthesis
-                extra = mapOf("lang" to normLang),
+                extra = mapOf("lang" to profile.espeakLang),
             )
             val audio = engine.generateWithConfig(text = text, config = genCfg)
             val samples = audio.samples
@@ -272,10 +344,36 @@ object VoiceManager {
             pcm = ShortArray(samples.size) { i ->
                 (samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
             }
-            if (pcm.size <= 240_000) pcmCache.put(cacheKey, sr to pcm)
+            if (pcm.size <= 300_000) pcmCache.put(cacheKey, sr to pcm)
         }
-        if (speakingText.value != text) return true
+        return playPcmBlocking(text, sr, pcm)
+    }
 
+    private fun speakWithBn(ctx: Context, text: String): Boolean {
+        val speed = AppPrefs.voiceSpeed.floatValue.coerceIn(0.6f, 1.6f)
+        val cacheKey = "bn|${"%.1f".format(speed)}|$text"
+        val cached = pcmCache.get(cacheKey)
+        val sr: Int
+        val pcm: ShortArray
+        if (cached != null) {
+            sr = cached.first
+            pcm = cached.second
+        } else {
+            val engine = getOrLoadBn(ctx) ?: return false
+            val audio = engine.generate(text = text, sid = 0, speed = speed)
+            val samples = audio.samples
+            sr = audio.sampleRate
+            if (samples.isEmpty() || sr <= 0) return false
+            pcm = ShortArray(samples.size) { i ->
+                (samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+            }
+            if (pcm.size <= 300_000) pcmCache.put(cacheKey, sr to pcm)
+        }
+        return playPcmBlocking(text, sr, pcm)
+    }
+
+    private fun playPcmBlocking(text: String, sr: Int, pcm: ShortArray): Boolean {
+        if (speakingText.value != text) return true
         val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
             .coerceAtLeast(pcm.size * 2)
         val track = AudioTrack.Builder()
@@ -310,34 +408,34 @@ object VoiceManager {
         return true
     }
 
-    fun downloadGlobalModel(ctx: Context, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+    fun downloadKokoroModel(ctx: Context, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
         val appCtx = ctx.applicationContext
         if (downloadProgress.floatValue >= 0f) return
         downloadError.value = ""
         downloadProgress.floatValue = 0.02f
         scope.launch {
-            val tarTmp = File(appCtx.cacheDir, "supertonic3.tar.bz2")
+            val tarTmp = File(appCtx.cacheDir, "kokoro_v1_0.tar.bz2")
             try {
-                downloadFile(GLOBAL_MODEL_URL, tarTmp) { frac ->
-                    downloadProgress.floatValue = 0.02f + frac * 0.86f
+                downloadFile(KOKORO_URL, tarTmp) { frac ->
+                    downloadProgress.floatValue = 0.02f + frac * 0.84f
                 }
-                val target = globalDir(appCtx)
+                val target = kokoroDir(appCtx)
                 if (target.exists()) target.deleteRecursively()
                 target.mkdirs()
-                downloadProgress.floatValue = 0.90f
+                downloadProgress.floatValue = 0.88f
                 extractTarBz2Safe(tarTmp, target)
                 tarTmp.delete()
-                if (locateFiles(target) == null) {
+                if (locateKokoroFiles(target) == null) {
                     target.deleteRecursively()
-                    throw IllegalStateException("Voice archive incomplete")
+                    throw IllegalStateException("Kokoro voice archive incomplete")
                 }
-                downloadProgress.floatValue = 0.98f
-                runCatching { getOrLoadEngine(appCtx) }
+                downloadProgress.floatValue = 0.96f
+                runCatching { getOrLoadKokoro(appCtx) }
                 withContext(Dispatchers.Main) {
                     downloadProgress.floatValue = -1f
                     refreshDownloaded(appCtx)
                     AppPrefs.setVoiceEngine("neural")
-                    onResult(true, "Global Human Voice ready (Male + Female · 31 langs)")
+                    onResult(true, "Studio Voice Pack ready (Male + Female · 8 langs)")
                 }
             } catch (e: Exception) {
                 tarTmp.delete()
@@ -351,14 +449,64 @@ object VoiceManager {
         }
     }
 
-    fun deleteGlobalModel(ctx: Context) {
+    fun deleteKokoroModel(ctx: Context) {
         synchronized(this) {
-            runCatching { neuralTts?.release() }
-            neuralTts = null
+            runCatching { kokoroTts?.release() }
+            kokoroTts = null
         }
         pcmCache.evictAll()
-        runCatching { globalDir(ctx).deleteRecursively() }
-        if (AppPrefs.voiceEngine.value == "neural") AppPrefs.setVoiceEngine("google")
+        runCatching { kokoroDir(ctx).deleteRecursively() }
+        refreshDownloaded(ctx)
+    }
+
+    fun downloadBnModel(ctx: Context, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        val appCtx = ctx.applicationContext
+        if (bnDownloadProgress.floatValue >= 0f) return
+        downloadError.value = ""
+        bnDownloadProgress.floatValue = 0.02f
+        scope.launch {
+            val tarTmp = File(appCtx.cacheDir, "coqui_bn.tar.bz2")
+            try {
+                downloadFile(BN_URL, tarTmp) { frac ->
+                    bnDownloadProgress.floatValue = 0.02f + frac * 0.86f
+                }
+                val target = bnDir(appCtx)
+                if (target.exists()) target.deleteRecursively()
+                target.mkdirs()
+                bnDownloadProgress.floatValue = 0.90f
+                extractTarBz2Safe(tarTmp, target)
+                tarTmp.delete()
+                if (locateBnFiles(target) == null) {
+                    target.deleteRecursively()
+                    throw IllegalStateException("Bengali voice archive incomplete")
+                }
+                bnDownloadProgress.floatValue = 0.97f
+                runCatching { getOrLoadBn(appCtx) }
+                withContext(Dispatchers.Main) {
+                    bnDownloadProgress.floatValue = -1f
+                    refreshDownloaded(appCtx)
+                    AppPrefs.setVoiceEngine("neural")
+                    onResult(true, "Bengali HD Voice ready")
+                }
+            } catch (e: Exception) {
+                tarTmp.delete()
+                withContext(Dispatchers.Main) {
+                    bnDownloadProgress.floatValue = -1f
+                    val msg = e.message ?: "Download failed"
+                    downloadError.value = msg
+                    onResult(false, msg)
+                }
+            }
+        }
+    }
+
+    fun deleteBnModel(ctx: Context) {
+        synchronized(this) {
+            runCatching { bnTts?.release() }
+            bnTts = null
+        }
+        pcmCache.evictAll()
+        runCatching { bnDir(ctx).deleteRecursively() }
         refreshDownloaded(ctx)
     }
 
@@ -442,8 +590,10 @@ object VoiceManager {
         sysTts = null
         sysReady = false
         synchronized(this) {
-            runCatching { neuralTts?.release() }
-            neuralTts = null
+            runCatching { kokoroTts?.release() }
+            kokoroTts = null
+            runCatching { bnTts?.release() }
+            bnTts = null
         }
     }
 }

@@ -11,8 +11,8 @@ android {
         applicationId = "ayx.translate"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 2
+        versionName = "1.0.1"
 
         val rawSig = (System.getenv("SIGNER_SHA256") ?: "").trim().lowercase()
         val maskedSig = if (rawSig.length == 64) {
@@ -107,7 +107,10 @@ dependencies {
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
     implementation("com.google.android.gms:play-services-mlkit-text-recognition-devanagari:16.0.2")
 
-    // On-device neural human voices (sherpa-onnx arm64-v8a AAR fetched in CI) + tar.bz2 unpacker
+    // On-device Bengali OCR (tiny 0.82 MB ben.traineddata fetched in CI; arm64-v8a only)
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
+
+    // On-device neural human voices (sherpa-onnx v1.12.40 static ONNX w/ espeak-ng for Kokoro v1.0 + Coqui BN)
     implementation(files("libs/sherpa-onnx.aar"))
     implementation("org.apache.commons:commons-compress:1.26.2")
 
