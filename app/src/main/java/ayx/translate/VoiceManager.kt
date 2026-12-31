@@ -335,17 +335,23 @@ object VoiceManager {
         val track = createStreamTrack(sr)
         activeTrack = track
         val collected = ArrayList<Short>()
+        var totalFrames = 0
         var started = false
         try {
-            val genCfg = GenerationConfig(
-                silenceScale = 0.18f,
-                speed = speed,
-                sid = sid,
-                extra = mapOf("lang" to profile.espeakLang),
-            )
-            // Stream audio chunks immediately as generated so playback starts ASAP!
-            engine.generateWithConfigAndCallback(text = text, config = genCfg) { chunk ->
-                if (speakingText.value != text) return@generateWithConfigAndCallback 0
+            // Clause-level streaming avoids sherpa-onnx JNI lambda callback (which crashes under R8!)
+            // while still starting audio playback as soon as the first clause finishes synthesizing.
+            val clauses = splitClauses(text)
+            for (clause in clauses) {
+                if (speakingText.value != text) return true
+                val genCfg = GenerationConfig(
+                    silenceScale = 0.18f,
+                    speed = speed,
+                    sid = sid,
+                    extra = mapOf("lang" to profile.espeakLang),
+                )
+                val audio = engine.generateWithConfig(text = clause, config = genCfg)
+                val chunk = audio.samples
+                if (speakingText.value != text) return true
                 if (chunk.isNotEmpty()) {
                     val buf = ShortArray(chunk.size) { i ->
                         (chunk[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
@@ -355,28 +361,41 @@ object VoiceManager {
                         started = true
                     }
                     runCatching { track.write(buf, 0, buf.size) }
+                    totalFrames += buf.size
                     if (collected.size + buf.size <= 300_000) {
                         for (s in buf) collected.add(s)
                     }
                 }
-                1
             }
             if (collected.isEmpty()) return false
             if (collected.size <= 300_000) {
                 pcmCache.put(cacheKey, sr to collected.toShortArray())
             }
+            if (started && totalFrames > 0) {
+                val deadline = System.currentTimeMillis() + (totalFrames * 1000L / sr) + 300L
+                while (speakingText.value == text && System.currentTimeMillis() < deadline) {
+                    val head = runCatching { track.playbackHeadPosition }.getOrDefault(totalFrames)
+                    if (head >= totalFrames) break
+                    Thread.sleep(40L)
+                }
+            }
             return true
         } finally {
             runCatching {
-                if (started) {
-                    val waitMs = ((collected.size * 1000L) / sr).coerceIn(80L, 1200L)
-                    if (speakingText.value == text) Thread.sleep(minOf(waitMs, 350L))
-                    track.stop()
-                }
+                if (started) track.stop()
                 track.release()
             }
             if (activeTrack === track) activeTrack = null
         }
+    }
+
+    private fun splitClauses(text: String): List<String> {
+        val raw = text.trim()
+        if (raw.length <= 48) return listOf(raw)
+        val parts = raw.split(Regex("""(?<=[।.,!?;:])\s+"""))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        return if (parts.isNotEmpty()) parts else listOf(raw)
     }
 
     private fun createStreamTrack(sr: Int): AudioTrack {

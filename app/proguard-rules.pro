@@ -26,6 +26,7 @@
 -dontwarn androidx.work.**
 
 -keep class com.k2fsa.sherpa.onnx.** { *; }
+-keep interface kotlin.jvm.functions.** { *; }
 -dontwarn com.k2fsa.sherpa.onnx.**
 -dontwarn org.apache.commons.compress.**
 -keep class com.googlecode.tesseract.android.** { *; }
