@@ -1099,8 +1099,8 @@ class AyXlateAccessibilityService : AccessibilityService() {
             // Only attach inline [▶ ⧉] when chip is a meaningful phrase with enough room
             // (keeps tiny nav pills like "रीलें", "तस्वीरें", "आयोजन" ultra-clean with zero collision!).
             val showInlineActions = inlineActions.size < 8 &&
-                item.translated.length >= 6 &&
-                r.width() >= dp(96) &&
+                item.translated.length >= 4 &&
+                r.width() >= dp(76) &&
                 r.height() >= dp(14)
 
             val boxLeftBound = (r.left - offX).coerceIn(dp(4), (screenW - dp(40)).coerceAtLeast(dp(4)))

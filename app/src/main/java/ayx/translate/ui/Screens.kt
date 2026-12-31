@@ -1086,6 +1086,8 @@ fun SettingsScreen(
         }
         item(key = "s_bento_4") {
             val activeVoiceLabel = when {
+                AppPrefs.voiceEngine.value == "neural" && VoiceManager.globalReady.value && VoiceManager.supertonicReady.value -> "HD Global 41"
+                AppPrefs.voiceEngine.value == "neural" && VoiceManager.supertonicReady.value -> "Global 31 Langs"
                 AppPrefs.voiceEngine.value == "neural" && VoiceManager.globalReady.value ->
                     if (AppPrefs.voiceGender.value == "male") "HD Studio · Male" else "HD Studio · Female"
                 AppPrefs.voiceEngine.value == "neural" && VoiceManager.bnReady.value -> "HD Bengali Pack"
@@ -1126,10 +1128,13 @@ fun SettingsScreen(
                     val speed = AppPrefs.voiceSpeed.floatValue
                     val usedMb = VoiceManager.downloadedSizeMb(ctx)
                     val kokoroReady = VoiceManager.globalReady.value
+                    val superReady = VoiceManager.supertonicReady.value
                     val bnReady = VoiceManager.bnReady.value
                     val dlProg = VoiceManager.downloadProgress.floatValue
+                    val stProg = VoiceManager.supertonicProgress.floatValue
                     val bnProg = VoiceManager.bnDownloadProgress.floatValue
                     val legacyMb = VoiceManager.legacySizeMb.value
+                    var showMoreLangs by remember { mutableStateOf(false) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("google" to "Google Default", "neural" to "HD Human Pack").forEach { (id, label) ->
                             val sel = curEngine == id
@@ -1160,6 +1165,83 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant,
                         )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = { showMoreLangs = !showMoreLangs },
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(if (showMoreLangs) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (showMoreLangs) "Hide Regional Packs" else "More Global Languages (UR, ML, FA, GU, NE, SW, KA, KK)")
+                        }
+                        if (showMoreLangs) {
+                            Spacer(Modifier.height(6.dp))
+                            VoiceManager.extraPacks.forEach { ep ->
+                                val ready = VoiceManager.extraReady[ep.id] == true
+                                val epProg = VoiceManager.extraProgress[ep.id] ?: -1f
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (ready) ACCENT_GREEN.copy(alpha = 0.10f) else scheme.surfaceContainerHigh,
+                                    border = BorderStroke(if (ready) 1.2.dp else 0.7.dp, if (ready) ACCENT_GREEN else scheme.onSurface.copy(alpha = 0.08f)),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                ) {
+                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(ep.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                                Text("${ep.sizeMb} MB · ${ep.subtitle}", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                                            }
+                                            if (epProg >= 0f) {
+                                                Text("${(epProg * 100f).toInt()}%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ACCENT_GREEN)
+                                            } else if (ready) {
+                                                val epPlaying = VoiceManager.isSpeaking(ep.sampleText)
+                                                Surface(
+                                                    onClick = { VoiceManager.speak(ctx, ep.sampleText, ep.langCode, forceEngine = ep.id) },
+                                                    shape = CircleShape,
+                                                    color = ACCENT_GREEN.copy(alpha = 0.20f),
+                                                    modifier = Modifier.size(30.dp),
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(if (epPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow, null, tint = ACCENT_GREEN, modifier = Modifier.size(15.dp))
+                                                    }
+                                                }
+                                                Icon(
+                                                    Icons.Filled.DeleteOutline,
+                                                    "delete_ep",
+                                                    tint = scheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(20.dp).clickable {
+                                                        VoiceManager.deleteExtraPack(ctx, ep.id)
+                                                        Toast.makeText(ctx, "Removed ${ep.title}", Toast.LENGTH_SHORT).show()
+                                                    },
+                                                )
+                                            } else {
+                                                Button(
+                                                    onClick = {
+                                                        VoiceManager.downloadExtraPack(ctx, ep) { _, msg ->
+                                                            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    },
+                                                    shape = CircleShape,
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier.height(30.dp),
+                                                ) {
+                                                    Text("${ep.sizeMb} MB", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                        if (epProg >= 0f) {
+                                            LinearProgressIndicator(
+                                                progress = { epProg.coerceIn(0.02f, 1f) },
+                                                color = ACCENT_GREEN,
+                                                trackColor = scheme.onSurface.copy(alpha = 0.12f),
+                                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Spacer(Modifier.height(8.dp))
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("Voice speed", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
@@ -1208,7 +1290,7 @@ fun SettingsScreen(
                         // STRICT HD Human Pack controls (zero Google installer button here!).
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "Studio FP32 Neural Pack (${VoiceManager.KOKORO_SIZE_MB + VoiceManager.BN_SIZE_MB} MB total)",
+                                "Global Neural Voice Packs (41 langs)",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f),
@@ -1305,7 +1387,7 @@ fun SettingsScreen(
                                         val playing = VoiceManager.isSpeaking(sampleTxt)
                                         Surface(
                                             onClick = {
-                                                VoiceManager.speak(ctx, sampleTxt, sampleLang, forceEngine = "neural")
+                                                VoiceManager.speak(ctx, sampleTxt, sampleLang, forceEngine = "kokoro")
                                             },
                                             shape = CircleShape,
                                             color = ACCENT_GREEN.copy(alpha = 0.20f),
@@ -1325,7 +1407,89 @@ fun SettingsScreen(
                             }
                         }
                         Spacer(Modifier.height(8.dp))
-                        // 2. Bengali FP32 Add-on (103 MB)
+                        // 2. Supertonic 3 Global 31-Language Pack (123 MB — AR, DE, RU, KO, TR, ID, VI, PL, NL, UK + 21 more)
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (superReady) ACCENT_GREEN.copy(alpha = 0.12f) else scheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                if (superReady) 1.4.dp else 0.8.dp,
+                                if (superReady) ACCENT_GREEN else scheme.onSurface.copy(alpha = 0.10f),
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Global 31-Lang Pack · Supertonic 3", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "${VoiceManager.SUPERTONIC_SIZE_MB} MB · AR, DE, RU, KO, TR, ID, VI, NL, PL, UK, RO, SV, CS, EL, HU + 16 more",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (stProg >= 0f) {
+                                        Text("${(stProg * 100f).toInt()}%", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = ACCENT_GREEN)
+                                    } else if (superReady) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            val stLang = if (AppPrefs.myLang.value in VoiceManager.supertonicLangs) AppPrefs.myLang.value else "ar"
+                                            val stSample = when (stLang) {
+                                                "ar" -> "مرحبا، هذا صوت عالمي طبيعي"
+                                                "hi" -> "नमस्ते, यह ग्लोबल आवाज़ है"
+                                                "de" -> "Hallo, dies ist eine natürliche Stimme"
+                                                "ru" -> "Привет, это естественный голос"
+                                                "ko" -> "안녕하세요, 자연스러운 음성입니다"
+                                                else -> "Hello, this is a global human voice"
+                                            }
+                                            val stPlaying = VoiceManager.isSpeaking(stSample)
+                                            Surface(
+                                                onClick = { VoiceManager.speak(ctx, stSample, stLang, forceEngine = "supertonic") },
+                                                shape = CircleShape,
+                                                color = ACCENT_GREEN.copy(alpha = 0.20f),
+                                                modifier = Modifier.size(32.dp),
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(if (stPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow, "sample_st", tint = ACCENT_GREEN, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                            Icon(
+                                                Icons.Filled.DeleteOutline,
+                                                "delete_st",
+                                                tint = scheme.onSurfaceVariant,
+                                                modifier = Modifier.size(22.dp).clickable {
+                                                    VoiceManager.deleteSupertonicModel(ctx)
+                                                    Toast.makeText(ctx, "Removed Global 31-Lang Pack", Toast.LENGTH_SHORT).show()
+                                                },
+                                            )
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = {
+                                                VoiceManager.downloadSupertonicModel(ctx) { _, msg ->
+                                                    Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.height(34.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Download, null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("${VoiceManager.SUPERTONIC_SIZE_MB} MB", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                                if (stProg >= 0f) {
+                                    LinearProgressIndicator(
+                                        progress = { stProg.coerceIn(0.02f, 1f) },
+                                        color = ACCENT_GREEN,
+                                        trackColor = scheme.onSurface.copy(alpha = 0.12f),
+                                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        // 3. Bengali FP32 Add-on (103 MB)
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = if (bnReady) ACCENT_GREEN.copy(alpha = 0.12f) else scheme.surfaceContainerHigh,
@@ -1352,7 +1516,7 @@ fun SettingsScreen(
                                             val bnSample = "হ্যালো, এটি বাংলা ন্যাচারাল ভয়েস"
                                             val bnPlaying = VoiceManager.isSpeaking(bnSample)
                                             Surface(
-                                                onClick = { VoiceManager.speak(ctx, bnSample, "bn", forceEngine = "neural") },
+                                                onClick = { VoiceManager.speak(ctx, bnSample, "bn", forceEngine = "bn") },
                                                 shape = CircleShape,
                                                 color = ACCENT_GREEN.copy(alpha = 0.20f),
                                                 modifier = Modifier.size(32.dp),
@@ -1398,6 +1562,83 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = { showMoreLangs = !showMoreLangs },
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(if (showMoreLangs) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (showMoreLangs) "Hide Regional Packs" else "More Global Languages (UR, ML, FA, GU, NE, SW, KA, KK)")
+                        }
+                        if (showMoreLangs) {
+                            Spacer(Modifier.height(6.dp))
+                            VoiceManager.extraPacks.forEach { ep ->
+                                val ready = VoiceManager.extraReady[ep.id] == true
+                                val epProg = VoiceManager.extraProgress[ep.id] ?: -1f
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (ready) ACCENT_GREEN.copy(alpha = 0.10f) else scheme.surfaceContainerHigh,
+                                    border = BorderStroke(if (ready) 1.2.dp else 0.7.dp, if (ready) ACCENT_GREEN else scheme.onSurface.copy(alpha = 0.08f)),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                ) {
+                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(ep.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                                Text("${ep.sizeMb} MB · ${ep.subtitle}", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                                            }
+                                            if (epProg >= 0f) {
+                                                Text("${(epProg * 100f).toInt()}%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ACCENT_GREEN)
+                                            } else if (ready) {
+                                                val epPlaying = VoiceManager.isSpeaking(ep.sampleText)
+                                                Surface(
+                                                    onClick = { VoiceManager.speak(ctx, ep.sampleText, ep.langCode, forceEngine = ep.id) },
+                                                    shape = CircleShape,
+                                                    color = ACCENT_GREEN.copy(alpha = 0.20f),
+                                                    modifier = Modifier.size(30.dp),
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(if (epPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow, null, tint = ACCENT_GREEN, modifier = Modifier.size(15.dp))
+                                                    }
+                                                }
+                                                Icon(
+                                                    Icons.Filled.DeleteOutline,
+                                                    "delete_ep",
+                                                    tint = scheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(20.dp).clickable {
+                                                        VoiceManager.deleteExtraPack(ctx, ep.id)
+                                                        Toast.makeText(ctx, "Removed ${ep.title}", Toast.LENGTH_SHORT).show()
+                                                    },
+                                                )
+                                            } else {
+                                                Button(
+                                                    onClick = {
+                                                        VoiceManager.downloadExtraPack(ctx, ep) { _, msg ->
+                                                            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    },
+                                                    shape = CircleShape,
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier.height(30.dp),
+                                                ) {
+                                                    Text("${ep.sizeMb} MB", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                        if (epProg >= 0f) {
+                                            LinearProgressIndicator(
+                                                progress = { epProg.coerceIn(0.02f, 1f) },
+                                                color = ACCENT_GREEN,
+                                                trackColor = scheme.onSurface.copy(alpha = 0.12f),
+                                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Spacer(Modifier.height(8.dp))
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("Voice speed", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
@@ -1410,7 +1651,7 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Text(
-                            "Streams chunks as generated on-device (repeat taps play in 0ms from cache). Other languages use built-in fallback automatically.",
+                            "Priority: Kokoro FP32 (8 studio langs) → Supertonic 3 (31 global langs) → BN/regional add-ons → Google fallback (TA/TE/TH/MR). Repeat taps play in 0ms.",
                             style = MaterialTheme.typography.labelSmall,
                             color = scheme.onSurfaceVariant,
                         )
