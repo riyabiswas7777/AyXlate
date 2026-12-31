@@ -156,25 +156,7 @@ class AyXlateAccessibilityService : AccessibilityService() {
             activePkg = initPkg
             ensurePillShown()
         }
-        // Wire model download callbacks so auto-detected foreign languages toast once and auto-rescan when ready!
-        TranslateEngine.onModelDownloadStarted = { code ->
-            mainHandler.post {
-                if (liveOn) {
-                    sawPendingModelThisScan = true
-                    Toast.makeText(this, "Downloading ${TranslateEngine.labelFor(code)} model…", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-        TranslateEngine.onModelDownloadComplete = {
-            mainHandler.post {
-                if (liveOn) {
-                    lastChipSignature = ""
-                    scheduleScan(80L)
-                }
-            }
-        }
-        // Immediately load downloaded model status & warm translator pool in background
-        // (prevents false "model missing" loops after service restarts!).
+        // Refresh already-downloaded models only (never silently downloads extra models!).
         TranslateEngine.prewarmPairAsync(AppPrefs.myLang.value, AppPrefs.partnerLang.value)
     }
 
@@ -837,7 +819,12 @@ class AyXlateAccessibilityService : AccessibilityService() {
                 (partner != "auto" && TranslateEngine.downloadedCodes[partner] != true))
         ) {
             notifiedDownloadingModel = true
-            TranslateEngine.prewarmPairAsync(my, partner)
+            val missing = if (TranslateEngine.downloadedCodes[my] != true) my else partner
+            Toast.makeText(
+                this,
+                "Download ${TranslateEngine.labelFor(missing)} (~30 MB) in Models tab",
+                Toast.LENGTH_SHORT,
+            ).show()
         }
 
         sawPendingModelThisScan = false

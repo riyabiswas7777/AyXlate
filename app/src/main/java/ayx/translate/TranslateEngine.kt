@@ -36,14 +36,13 @@ data class LangModelItem(
  */
 object TranslateEngine {
     private val modelManager = RemoteModelManager.getInstance()
-    // Lower threshold (0.20f vs default 0.50f) catches short labels like "Reels", "Message", "Lives in Siliguri"!
+    // Balanced threshold avoids misclassifying names/short slang as random foreign languages.
     private val langIdentifier = LanguageIdentification.getClient(
-        LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.20f).build(),
+        LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.45f).build(),
     )
     private val modelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cache = LruCache<String, String>(600)
     private val poolMutex = Mutex()
-    private val downloadMutex = Mutex()
     @Volatile private var modelsChecked = false
     private val translatorPool = object : LinkedHashMap<String, Translator>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Translator>?): Boolean {
@@ -100,13 +99,16 @@ object TranslateEngine {
         }
     }
 
-    /** Pre-warms downloaded model status & active pair clients off the scan job so scrolls never cancel them. */
+    /**
+     * Pre-warms downloaded model status & active pair clients off the scan job.
+     * NEVER auto-downloads models — only models the user explicitly downloaded in Models tab are used!
+     */
     fun prewarmPairAsync(my: String, partner: String) {
         modelScope.launch {
             if (!modelsChecked) refreshDownloadedModels()
-            if (my.isNotBlank() && my != "auto" && downloadedCodes[my] != true) downloadModel(my)
-            if (partner.isNotBlank() && partner != "auto" && downloadedCodes[partner] != true) downloadModel(partner)
-            if (my.isNotBlank() && my != "auto" && partner.isNotBlank() && partner != "auto" && my != partner) {
+            if (my.isNotBlank() && my != "auto" && partner.isNotBlank() && partner != "auto" && my != partner &&
+                downloadedCodes[my] == true && downloadedCodes[partner] == true
+            ) {
                 getOrCreateTranslator(my, partner)
                 getOrCreateTranslator(partner, my)
             }
@@ -164,8 +166,8 @@ object TranslateEngine {
     }
 
     /**
-     * Translates [text] in ~50–120ms when models are downloaded locally,
-     * and returns in 0ms on cache hits.
+     * Translates [text] in ~50–120ms using ONLY models already downloaded by the user.
+     * NEVER auto-downloads unexpected/foreign language models in the background!
      */
     suspend fun translate(
         text: String,
@@ -180,40 +182,23 @@ object TranslateEngine {
             ?: inferScriptLang(clean)
             ?: if (targetLang == AppPrefs.myLang.value) AppPrefs.partnerLang.value else AppPrefs.myLang.value
 
-        if (src == targetLang) return@withContext clean
+        if (src == targetLang || src == "auto") return@withContext null
 
         val cacheKey = "$src->$targetLang|$clean"
         cache.get(cacheKey)?.let { return@withContext it }
 
+        if (!modelsChecked) refreshDownloadedModels()
+        // Strictly refuse to download any model automatically — only use downloaded packs!
+        if (downloadedCodes[src] != true || downloadedCodes[targetLang] != true) {
+            return@withContext null
+        }
+
         val client = getOrCreateTranslator(src, targetLang) ?: return@withContext null
         runCatching {
-            // Fast path: if already downloaded, translate directly with zero mutex wait!
-            if (downloadedCodes[src] != true || downloadedCodes[targetLang] != true) {
-                if (!modelsChecked) refreshDownloadedModels()
-                if (downloadedCodes[src] != true || downloadedCodes[targetLang] != true) {
-                    // Run download on non-cancellable modelScope so UI scrolls can never kill it mid-flight.
-                    val deferred = modelScope.launch { ensureModelDownloaded(src, targetLang, client) }
-                    deferred.join()
-                }
-            }
             val result = client.translate(clean).awaitTask()
             if (result.isNotBlank()) cache.put(cacheKey, result)
             result
         }.getOrNull()
-    }
-
-    private suspend fun ensureModelDownloaded(src: String, dst: String, client: Translator) {
-        if (downloadedCodes[src] == true && downloadedCodes[dst] == true) return
-        downloadMutex.withLock {
-            if (downloadedCodes[src] == true && downloadedCodes[dst] == true) return
-            val missing = if (downloadedCodes[src] != true) src else dst
-            onModelDownloadStarted?.invoke(missing)
-            val cond = DownloadConditions.Builder().build()
-            client.downloadModelIfNeeded(cond).awaitTask()
-            downloadedCodes[src] = true
-            downloadedCodes[dst] = true
-            onModelDownloadComplete?.invoke(missing)
-        }
     }
 
     /**
